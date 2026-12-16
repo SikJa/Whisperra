@@ -1,0 +1,320 @@
+.stt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.stt-head h3 {
+  margin: 0 !important;
+}
+
+.stt-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.desktop-app .stt-preset-btn:not([data-slot]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--swift-border, rgba(255, 255, 255, 0.11));
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--app-muted, rgba(245, 244, 239, 0.68));
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.desktop-app .stt-preset-btn:not([data-slot]):hover {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--app-ink, #f8f7f4);
+}
+
+.stt-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 11px 16px;
+  transition: background 140ms ease;
+}
+
+.swift-group > .stt-row + .stt-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--swift-hairline, rgba(255, 255, 255, 0.075));
+  pointer-events: none;
+}
+
+.stt-row:hover {
+  background: var(--swift-surface-hover, rgba(255, 255, 255, 0.085));
+}
+
+.stt-row[data-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.desktop-app .stt-row-pick:not([data-slot]) {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--app-ink, #f8f7f4);
+  text-align: left;
+  cursor: pointer;
+}
+
+.stt-row-radio {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border: 1.5px solid color-mix(in srgb, var(--app-ink, #f4f3ef) 30%, transparent);
+  border-radius: 50%;
+  color: var(--app-background, #211922);
+}
+
+.stt-row[data-selected="true"] .stt-row-radio {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.stt-row-copy {
+  min-width: 0;
+}
+
+.stt-row-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.stt-row-copy small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--app-muted, rgba(245, 244, 239, 0.62));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stt-row-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--app-muted, rgba(245, 244, 239, 0.56));
+  cursor: pointer;
+}
+
+.stt-row-remove:hover {
+  color: #ff8f8f;
+  background: rgba(255, 110, 110, 0.10);
+}
+
+.stt-field-input {
+  width: min(320px, 100%);
+  min-width: 180px;
+}
+
+.stt-field-input-sm {
+  width: 110px;
+}
+
+.stt-test-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  position: relative;
+}
+
+.swift-group > .form-row + .stt-test-bar::before,
+.swift-group > .swift-row + .stt-test-bar::before,
+.swift-group > .stt-advanced-wrap + .stt-test-bar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--swift-hairline, rgba(255, 255, 255, 0.075));
+  pointer-events: none;
+}
+
+.stt-test-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stt-test-result {
+  font-size: 12px;
+  color: var(--app-muted, rgba(245, 244, 239, 0.68));
+}
+
+.stt-test-result[data-ok="true"] {
+  color: #8be0a4;
+}
+
+.stt-test-result[data-ok="false"] {
+  color: #ff8f8f;
+}
+
+.stt-advanced-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.swift-group > .form-row + .stt-advanced-wrap::before,
+.swift-group > .swift-row + .stt-advanced-wrap::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--swift-hairline, rgba(255, 255, 255, 0.075));
+  pointer-events: none;
+}
+
+.desktop-app .stt-advanced-toggle:not([data-slot]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 9px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--app-muted, rgba(245, 244, 239, 0.68));
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.desktop-app .stt-advanced-toggle:not([data-slot]):hover {
+  color: var(--app-ink, #f8f7f4);
+}
+
+.stt-advanced-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.stt-advanced-body > .form-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 46px;
+  padding: 8px 16px;
+  margin: 0;
+}
+
+.stt-advanced-body > .form-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--swift-hairline, rgba(255, 255, 255, 0.075));
+  pointer-events: none;
+}
+
+.stt-compact-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+}
+
+.stt-compact-toggle span {
+  font-size: 12.5px;
+  color: var(--app-muted, rgba(245, 244, 239, 0.68));
+}
+
+.stt-compact-toggle strong {
+  color: var(--app-ink, #f8f7f4);
+  font-weight: 600;
+}
+
+.gpu-health-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: 1px solid rgba(245, 194, 122, 0.28);
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.gpu-health-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: #f5c27a;
+}
+
+.gpu-health-copy strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--app-ink, #f8f7f4);
+}
+
+.gpu-health-copy small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--app-muted, rgba(245, 244, 239, 0.72));
+}
+
+.desktop-app .form-row label > .stt-field-error,
+.form-row label > .stt-field-error {
+  color: #ff9d9d;
+}
+
+.swift-group .form-row input[aria-invalid="true"]:not([type=range]):not([type=color]):not([type=checkbox]) {
+  border-color: rgba(255, 120, 120, 0.7);
+}

@@ -57,14 +57,30 @@ pub struct Settings {
     pub incremental_transcription: bool,
     /// Input device name; empty uses the system default microphone.
     pub microphone: String,
-    /// "groq" (cloud) or "local" (on-device model).
+    /// "groq" / "cloud" (remote/custom STT endpoint) or "local" (on-device model).
     pub transcription_engine: String,
     pub local_model: String,
     /// Optional custom directory for local speech models; empty uses `<profile>/models`.
     #[serde(default)]
     pub models_dir: String,
+    /// Active remote/custom STT profile ID (defaults to `"groq"`).
+    #[serde(default = "default_stt_profile")]
+    pub active_stt_profile: String,
+    /// User-configured STT profiles (OpenAI-compatible, Deepgram, ElevenLabs, local HTTP).
+    #[serde(default)]
+    pub stt_profiles: Vec<crate::stt_providers::SttProfile>,
+    /// Offline spoken formatting commands ("nuevo párrafo", "nueva línea", "abrir comillas"...).
+    #[serde(default)]
+    pub spoken_formatting: bool,
+    /// Hands-free silence auto-stop threshold in seconds; `0.0` disables auto-stop.
+    #[serde(default)]
+    pub auto_stop_secs: f32,
 }
 const BUNDLED_WALLPAPER: &str = "bundled";
+
+fn default_stt_profile() -> String {
+    crate::stt_providers::DEFAULT_GROQ_ID.into()
+}
 
 fn legacy_indicator_color() -> String {
     "#9024DC".into()
@@ -103,6 +119,10 @@ impl Default for Settings {
             transcription_engine: "groq".into(),
             local_model: "parakeet-v3".into(),
             models_dir: String::new(),
+            active_stt_profile: default_stt_profile(),
+            stt_profiles: Vec::new(),
+            spoken_formatting: false,
+            auto_stop_secs: 0.0,
         }
     }
 }
@@ -145,10 +165,18 @@ impl Settings {
         if !["whisper-large-v3-turbo", "whisper-large-v3"].contains(&self.model.as_str()) {
             return Err("Modelo no admitido".into());
         }
-        if !["groq", "local"].contains(&self.transcription_engine.as_str()) || !crate::local_asr::is_known_model(&self.local_model) {
+        if !["groq", "cloud", "local"].contains(&self.transcription_engine.as_str())
+            || !crate::local_asr::is_known_model(&self.local_model)
+        {
             return Err("Motor de transcripción no admitido".into());
         }
         crate::local_models_custom::validate_models_dir_setting(&self.models_dir)?;
+        crate::stt_providers::validate_profiles(&self.stt_profiles, &self.active_stt_profile)?;
+        if !self.auto_stop_secs.is_finite()
+            || (self.auto_stop_secs != 0.0 && !(0.8..=15.0).contains(&self.auto_stop_secs))
+        {
+            return Err("El tiempo de corte automático por silencio debe ser 0 o estar entre 0,8 y 15 segundos".into());
+        }
         if !["es", "en", "pt", "auto"].contains(&self.language.as_str()) {
             return Err("Idioma no admitido".into());
         }

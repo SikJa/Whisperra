@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Download, FolderOpen, HardDrive, LoaderCircle, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
-import { native, type Settings } from "./client";
+import { AlertTriangle, Check, Cloud, Download, FolderOpen, HardDrive, LoaderCircle, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
+import { gpuHealthReset, gpuHealthStatus, native, type GpuFailure, type Settings } from "./client";
 import "./local-engine.css";
 
 type LocalModel = {
@@ -54,22 +54,46 @@ export function LocalEngine({
   onError,
   onReady,
   keyConfigured,
+  activeProviderName,
 }: {
   settings: Settings;
   patch: (value: Partial<Settings>) => void;
   onError: (message: string) => void;
   onReady?: (ready: boolean) => void;
   keyConfigured?: boolean;
+  activeProviderName?: string;
 }) {
   const [status, setStatus] = useState<Status>();
+  const [gpuFailures, setGpuFailures] = useState<GpuFailure[]>([]);
+  const [resettingGpu, setResettingGpu] = useState(false);
   const [importing, setImporting] = useState(false);
   const [scanningHf, setScanningHf] = useState(false);
   const [hfResults, setHfResults] = useState<HfFoundModel[] | null>(null);
   const engine = settings.transcriptionEngine ?? "groq";
+  const isLocal = engine === "local";
   const selected = settings.localModel ?? "parakeet-v3";
   const busy = status?.install.phase === "downloading" || status?.install.phase === "verifying";
   const loading = status?.loading === true;
   const refresh = () => { if (native) void invoke<Status>("local_models").then(next => { if (next) setStatus(next); }).catch(() => {}); };
+  useEffect(() => {
+    if (!native || !isLocal) return;
+    let alive = true;
+    void gpuHealthStatus().then(list => { if (alive) setGpuFailures(list); }).catch(() => {});
+    return () => { alive = false; };
+  }, [isLocal]);
+  const resetGpuHealth = async () => {
+    if (!native || resettingGpu) return;
+    setResettingGpu(true);
+    try {
+      await gpuHealthReset();
+      setGpuFailures([]);
+      refresh();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setResettingGpu(false);
+    }
+  };
   const wantedDir = (settings.modelsDir ?? "").trim();
   // The folder setting reaches the backend through the debounced autosave: re-read
   // until the backend reports it applied (bounded, in case saving is rejected).
@@ -181,7 +205,7 @@ export function LocalEngine({
 
   useLayoutEffect(() => {
     const pill = pillRef.current;
-    const tab = engine === "local" ? localRef.current : groqRef.current;
+    const tab = isLocal ? localRef.current : groqRef.current;
     if (!pill || !tab) return;
     const place = (instant: boolean) => {
       if (instant) {
@@ -210,18 +234,18 @@ export function LocalEngine({
           type="button"
           className="t-tab"
           role="tab"
-          aria-selected={engine === "groq"}
+          aria-selected={!isLocal}
           onClick={() => patch({ transcriptionEngine: "groq" })}
         >
-          <GroqMark size={14} />
-          <span>Groq en la nube</span>
+          {(!activeProviderName || activeProviderName === "Groq") ? <GroqMark size={14} /> : <Cloud size={14} />}
+          <span>Nube y API</span>
         </button>
         <button
           ref={localRef}
           type="button"
           className="t-tab"
           role="tab"
-          aria-selected={engine === "local"}
+          aria-selected={isLocal}
           onClick={() => patch({ transcriptionEngine: "local" })}
         >
           <span>Local en tu PC</span>
@@ -229,12 +253,16 @@ export function LocalEngine({
       </div>
 
       <div className="engine-summary-line">
-        {engine === "groq" ? (
+        {!isLocal ? (
           <>
-            <span className="local-hint">Transcribe en la nube en milisegundos. Requiere clave API e internet.</span>
+            <span className="local-hint">
+              {activeProviderName && activeProviderName !== "Groq"
+                ? `Transcribe con ${activeProviderName} mediante su endpoint configurado.`
+                : "Transcribe en la nube o contra tu propio servidor HTTP compatible."}
+            </span>
             {keyConfigured !== undefined && (
               <span className="swift-status" data-tone={keyConfigured ? "ok" : "warn"}>
-                <i />{keyConfigured ? "Conectado" : "Sin clave"}
+                <i />{keyConfigured ? "Listo" : "Sin clave"}
               </span>
             )}
           </>
@@ -256,8 +284,22 @@ export function LocalEngine({
         )}
       </div>
 
-      {engine === "local" && (
+      {isLocal && (
         <>
+          {gpuFailures.length > 0 && (
+            <div className="gpu-health-bar" role="status">
+              <span className="gpu-health-copy">
+                <AlertTriangle size={15} />
+                <span>
+                  <strong>GPU omitida por fallo previo ({gpuFailures[gpuFailures.length - 1].device})</strong>
+                  <small>{gpuFailures[gpuFailures.length - 1].reason || "Whispera cambió a CPU automáticamente para evitar cierres."}</small>
+                </span>
+              </span>
+              <button type="button" className="local-model-action" data-variant="subtle" disabled={resettingGpu} onClick={() => void resetGpuHealth()}>
+                <RotateCcw size={13} />Restablecer GPU
+              </button>
+            </div>
+          )}
           {status?.error && <p className="local-model-error">{status.error}</p>}
           <div className="swift-group">
             {(status?.models ?? []).map(model => {

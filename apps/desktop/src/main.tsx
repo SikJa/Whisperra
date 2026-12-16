@@ -35,21 +35,21 @@ const SoundLab = React.lazy(() => import("./SoundLab"));
 import SoundSettings from "./SoundSettings";
 import WindowChrome from "./WindowChrome";
 import SettingsSidebar from "./SettingsSidebar";
-import { Pencil, Volume2, RotateCcw, Play, ChevronLeft, ChevronRight, ClipboardList as CopyButtonIcon, Eye, EyeOff } from 'lucide-react';
+import { Pencil, Volume2, RotateCcw, Play, ChevronLeft, ChevronRight, ClipboardList as CopyButtonIcon } from 'lucide-react';
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { selectionHex } from "./palette";
 import * as api from "./client";
 import "./style.css";
 import "./desktop.css";
 import { SetupGate } from './Onboarding';
-import GroqKeyGuide from './GroqKeyGuide';
 import { LocalEngine } from "./LocalEngine";
+import { SttProviders, resolveActiveSttProfile } from "./SttProviders";
 import { WhatsNewHost } from "./whats-new/WhatsNewHost";
 import { MicrophoneSelect } from './MicrophoneSelect';
 import { ShortcutSettings, CaptureHistory } from './CaptureSettings';
 import LibrarySettings from './LibrarySettings';
 import ApplicationSettings from './ApplicationSettings';
-import { credentialStore, isMac } from './platform';
+import { isMac } from './platform';
 
 const routes = [
   { id: "transcription", name: "Transcripción", icon: AudioLines, group: "Preferencias" },
@@ -104,8 +104,6 @@ function SettingsApp({sidebarExpanded,onToggleSidebar,route,setRoute}:{sidebarEx
   useLayoutEffect(()=>{if(fileTool)mainContent.current?.scrollTo({top:0});},[route]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [key, setKey] = useState("");
-  const [showKey, setShowKey] = useState(false);
   const [search, setSearch] = useState("");
   const [source, setSource] = useState("");
   const [target, setTarget] = useState("");
@@ -113,6 +111,7 @@ function SettingsApp({sidebarExpanded,onToggleSidebar,route,setRoute}:{sidebarEx
   const [selected, setSelected] = useState<api.Transcript>();
   const [historyLimit,setHistoryLimit]=useState(50);
   const dirty=useRef<Partial<api.Settings>>({});
+  const [providerReady,setProviderReady]=useState<boolean>();
   const autosave=useAutoSave<Partial<api.Settings>>(async edit=>{
     await api.saveSettings({...await api.readSettings(),...edit});
     for(const name of Object.keys(edit) as (keyof api.Settings)[])if(dirty.current[name]===edit[name])delete dirty.current[name];
@@ -193,39 +192,62 @@ function SettingsApp({sidebarExpanded,onToggleSidebar,route,setRoute}:{sidebarEx
         {route === 'library' && <LibrarySettings />}
         {route==='sounds'&&<SoundSettings settings={data.settings} patch={patch} onError={setMessage}/>}
         {route==='diagnostics'&&<><div className="form-row"><label htmlFor="watchdog">Recuperar interfaz sin respuesta</label><SettingsSwitch id="watchdog" label="Vigilancia de interfaz" checked={data.settings.watchdog} onChange={v=>patch({watchdog:v})}/></div><button disabled={!api.native||busy} onClick={()=>run(()=>invoke('restart_app'),'Reiniciando')}><RotateCcw size={16}/>Reiniciar Whispera</button></>}
-        {route === "transcription" && <>
-          <LocalEngine settings={data.settings} patch={patch} onError={setMessage} keyConfigured={data.keyConfigured} />
-          <h3>{(data.settings.transcriptionEngine??"groq")==="groq" ? "Conexión con Groq" : "Respaldo para videos"}</h3>
-          <div className="swift-group">
-            <div className="swift-row">
-              <label htmlFor="key">
-                Clave API de Groq
-                <span>{data.keyConfigured ? `Almacenada en ${credentialStore}` : credentialStore}</span>
-              </label>
-              <div className="swift-key-controls">
-                <input id="key" aria-label="Clave API de Groq" type={showKey ? "text" : "password"} autoComplete="off" value={key} placeholder={data.keyConfigured ? "••••••••••••••••" : "gsk_…"} onChange={e => setKey(e.target.value)} onBlur={()=>{if(key.trim()&&api.native)void run(async()=>{await api.saveKey(key);setKey("");},`Clave guardada automáticamente en ${credentialStore}`);}} />
-                <button type="button" aria-label={showKey ? "Ocultar clave" : "Mostrar clave"} title={showKey ? "Ocultar clave" : "Mostrar clave"} onClick={() => setShowKey(v => !v)}>{showKey ? <EyeOff size={15}/> : <Eye size={15}/>}</button>
-                {key.trim() && <button type="button" className="swift-primary" disabled={busy || !api.native} onClick={() => void run(async()=>{await api.saveKey(key);setKey("");},`Clave guardada en ${credentialStore}`)}>Guardar</button>}
+        {route === "transcription" && (() => {
+          const isLocal = (data.settings.transcriptionEngine ?? "groq") === "local";
+          const activeProvider = resolveActiveSttProfile(data.settings);
+          return <>
+            <LocalEngine
+              settings={data.settings}
+              patch={patch}
+              onError={setMessage}
+              keyConfigured={providerReady ?? data.keyConfigured}
+              activeProviderName={activeProvider.name}
+            />
+            <SttProviders
+              settings={data.settings}
+              patch={patch}
+              keyConfigured={data.keyConfigured}
+              onNotice={setMessage}
+              onRefresh={refresh}
+              onReadyChange={setProviderReady}
+              compact={isLocal}
+            />
+
+            <h3>Voz e idioma</h3>
+            <div className="swift-group">
+              <div className="form-row"><label htmlFor="language">Idioma del audio</label><WhisperaSelect id="language" label="Idioma del audio" value={data.settings.language} onChange={language=>patch({language})} options={[{value:'es',label:'Español'},{value:'en',label:'English'},{value:'pt',label:'Português'},{value:'auto',label:'Detectar automáticamente'}]}/></div>
+              <MicrophoneSelect value={data.settings.microphone ?? ""} onChange={microphone => patch({ microphone })} />
+              <div className="form-row">
+                <label htmlFor="auto-stop">
+                  Corte automático por silencio
+                  <span>Detiene la grabación al quedar en silencio después de hablar.</span>
+                </label>
+                <WhisperaSelect
+                  id="auto-stop"
+                  label="Corte automático por silencio"
+                  value={String(data.settings.autoStopSecs ?? 0)}
+                  onChange={v => patch({ autoStopSecs: Number(v) })}
+                  options={[
+                    { value: "0", label: "Apagado (manual)" },
+                    { value: "1.5", label: "1,5 segundos" },
+                    { value: "2.5", label: "2,5 segundos" },
+                    { value: "4", label: "4 segundos" },
+                    { value: "6", label: "6 segundos" },
+                  ]}
+                />
               </div>
             </div>
-            {(data.settings.transcriptionEngine??"groq")==="groq" && <div className="swift-guide-wrap"><GroqKeyGuide /></div>}
-          </div>
 
-          <h3>Voz e idioma</h3>
-          <div className="swift-group">
-            {(data.settings.transcriptionEngine??"groq")==="groq"&&<div className="form-row"><label htmlFor="model">Modelo</label><WhisperaSelect id="model" label="Modelo" value={data.settings.model} onChange={model=>patch({model})} options={[{value:'whisper-large-v3-turbo',label:'Whisper Large v3 Turbo'},{value:'whisper-large-v3',label:'Whisper Large v3'}]}/></div>}
-            <div className="form-row"><label htmlFor="language">Idioma del audio</label><WhisperaSelect id="language" label="Idioma del audio" value={data.settings.language} onChange={language=>patch({language})} options={[{value:'es',label:'Español'},{value:'en',label:'English'},{value:'pt',label:'Português'},{value:'auto',label:'Detectar automáticamente'}]}/></div>
-            <MicrophoneSelect value={data.settings.microphone ?? ""} onChange={microphone => patch({ microphone })} />
-          </div>
-
-          <h3>Al terminar</h3>
-          <div className="swift-group">
-            <div className="form-row"><label htmlFor="copy">Copiar automáticamente<span>El texto queda en tu portapapeles.</span></label><SettingsSwitch id="copy" label="Copiar al finalizar" checked={data.settings.autoCopy} onChange={checked => patch({ autoCopy: checked })} /></div>
-            <div className="form-row"><label htmlFor="paste">Pegar en el destino original</label><SettingsSwitch id="paste" label="Pegar al finalizar dictado" checked={data.settings.autoPaste} onChange={checked=>patch({autoPaste:checked})}/></div>
-            <div className="form-row"><label htmlFor="incremental">Transcribir mientras grabo</label><SettingsSwitch id="incremental" label="Transcripcion anticipada" checked={data.settings.incrementalTranscription} onChange={checked=>patch({incrementalTranscription:checked})}/></div>
-            <div className="form-row"><label htmlFor="trim">Reducir silencios en el envío</label><SettingsSwitch id="trim" label="Recortar silencios" checked={data.settings.trimSilence} onChange={checked=>patch({trimSilence:checked})}/></div>
-          </div>
-        </>}
+            <h3>Al terminar</h3>
+            <div className="swift-group">
+              <div className="form-row"><label htmlFor="copy">Copiar automáticamente<span>El texto queda en tu portapapeles.</span></label><SettingsSwitch id="copy" label="Copiar al finalizar" checked={data.settings.autoCopy} onChange={checked => patch({ autoCopy: checked })} /></div>
+              <div className="form-row"><label htmlFor="paste">Pegar en el destino original</label><SettingsSwitch id="paste" label="Pegar al finalizar dictado" checked={data.settings.autoPaste} onChange={checked=>patch({autoPaste:checked})}/></div>
+              <div className="form-row"><label htmlFor="spoken-formatting">Formato hablado offline<span>Convierte frases como «nuevo párrafo» o «nueva línea» sin IA.</span></label><SettingsSwitch id="spoken-formatting" label="Formato hablado offline" checked={Boolean(data.settings.spokenFormatting)} onChange={checked=>patch({spokenFormatting:checked})}/></div>
+              <div className="form-row"><label htmlFor="incremental">Transcribir mientras grabo</label><SettingsSwitch id="incremental" label="Transcripcion anticipada" checked={data.settings.incrementalTranscription} onChange={checked=>patch({incrementalTranscription:checked})}/></div>
+              <div className="form-row"><label htmlFor="trim">Reducir silencios en el envío</label><SettingsSwitch id="trim" label="Recortar silencios" checked={data.settings.trimSilence} onChange={checked=>patch({trimSilence:checked})}/></div>
+            </div>
+          </>;
+        })()}
 
         {route === "dictionary" && <>
           <div className="list-toolbar"><label className="search-field"><Search size={16} /><input aria-label="Buscar corrección" placeholder="Buscar palabra o sustitución" value={search} onChange={e => setSearch(e.target.value)} /></label><span>{data.rules.length} reglas</span></div>
@@ -260,7 +282,7 @@ function SettingsApp({sidebarExpanded,onToggleSidebar,route,setRoute}:{sidebarEx
 
         {route === "history" && <><div className="history-tabs" role="group" aria-label="Tipo de historial"><button aria-pressed={historyKind==='text'} onClick={()=>setHistoryKind('text')}>Transcripciones</button><button aria-pressed={historyKind==='captures'} onClick={()=>setHistoryKind('captures')}>Capturas y videos</button></div><div className="history-pane" hidden={historyKind!=='captures'}><CaptureHistory/></div><div className="history-pane" hidden={historyKind!=='text'}><div className="list-toolbar"><label className="search-field"><Search size={16} /><input aria-label="Buscar transcripción" placeholder="Buscar en transcripciones" value={search} onChange={e => setSearch(e.target.value)} /></label><span>{history.length} elementos</span></div>{history.slice(0,historyLimit).map(item => <button className="history-row" key={item.id} onClick={() => {setSelected(item);setMessage('');}}><time>{new Date(item.timestamp).toLocaleString("es-AR")}</time><span>{item.text}</span><ArrowUpRight size={16} /></button>)}{history.length>historyLimit&&<button className="history-more" onClick={()=>setHistoryLimit(n=>n+50)}>Mostrar 50 más</button>}{!history.length && <div className="empty-state"><History size={26} /><h2>{search?'Sin coincidencias':'Sin transcripciones'}</h2><p>{search?'Probá con otra palabra.':'Tus próximos dictados van a aparecer acá.'}</p></div>}</div></>}
 
-        {route === "diagnostics" && <><div className="diagnostic-line"><span>Interfaz</span><strong>React + Motion</strong><Check size={16} /></div><div className="diagnostic-line"><span>Motor nativo</span><strong>{api.native ? "Tauri / Rust" : "No conectado"}</strong></div><div className="diagnostic-line"><span>Proveedor</span><strong>Groq</strong></div><h3>Eventos</h3><pre className="log-view">{data.logs.join("\n") || "Sin eventos en esta sesión."}</pre></>}
+        {route === "diagnostics" && <><div className="diagnostic-line"><span>Interfaz</span><strong>React + Motion</strong><Check size={16} /></div><div className="diagnostic-line"><span>Motor nativo</span><strong>{api.native ? "Tauri / Rust" : "No conectado"}</strong></div><div className="diagnostic-line"><span>Motor activo</span><strong>{(data.settings.transcriptionEngine ?? "groq") === "local" ? `Local (${data.settings.localModel ?? "parakeet-v3"})` : resolveActiveSttProfile(data.settings).name}</strong></div><h3>Eventos</h3><pre className="log-view">{data.logs.join("\n") || "Sin eventos en esta sesión."}</pre></>}
         </div>
       </section>
     </div>

@@ -38,8 +38,10 @@ pub fn complete_setup(store: State<Store>) -> Result<(), String> {
     let settings: crate::storage::Settings = store.get("settings")?;
     let local = settings.transcription_engine == "local"
         && crate::local_asr::is_installed(&settings.local_model);
-    if !local {
-        groq::entry()?.get_password().map_err(|_| "Configure Groq or install a local model / Configura Groq o instala un modelo local")?;
+    let remote = settings.transcription_engine != "local"
+        && crate::stt_providers::active_profile_ready(&settings);
+    if !local && !remote {
+        groq::entry()?.get_password().map_err(|_| "Configure a transcription provider or install a local model / Configura un proveedor o instala un modelo local")?;
     }
     store.put("setup_complete", &true)
 }
@@ -50,12 +52,12 @@ pub async fn validate_key(key: String) -> Result<(), String> {
     if key.is_empty() || key.len() > 1024 || key.chars().any(char::is_whitespace) {
         return Err("Invalid key / Clave no valida".into());
     }
-    let response = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15))
+    let response = crate::stt_providers::http_client_builder().timeout(std::time::Duration::from_secs(15))
         .build().map_err(|_| "Connection unavailable")?
         .get("https://api.groq.com/openai/v1/models").bearer_auth(key)
         .send().await.map_err(|_| "Cannot reach Groq / No se pudo conectar con Groq")?;
     if !response.status().is_success() {
         return Err(format!("Groq HTTP {}. Check key or retry / Revisa la clave o reintenta", response.status().as_u16()));
     }
-    groq::entry()?.set_password(key).map_err(|_| "Cannot save credential / No se pudo guardar la clave".into())
+    groq::save_key(key).map_err(|_| "Cannot save credential / No se pudo guardar la clave".into())
 }

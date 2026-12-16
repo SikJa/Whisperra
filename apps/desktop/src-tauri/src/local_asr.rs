@@ -20,7 +20,8 @@ use std::{
 };
 use transcribe_cpp::{
     Backend, Device, DeviceType, Feature, Model, ModelOptions, RunExtension, RunOptions, Session,
-    SessionOptions, TimestampKind, VadOptions, VadSession, VadSessionOptions, WhisperRunOptions,
+    SessionOptions, StreamOptions, TimestampKind, VadOptions, VadSession, VadSessionOptions,
+    WhisperRunOptions,
 };
 
 pub struct Spec {
@@ -369,6 +370,9 @@ struct LoadedModel {
     architecture: String,
     supports_vocabulary: bool,
     supports_context_prompt: bool,
+    supports_streaming: bool,
+    is_gpu: bool,
+    device_key: Option<String>,
     // Drop the session before the model handle.
     session: Session,
     _model: Model,
@@ -967,6 +971,10 @@ fn preferred_gpu_devices() -> Vec<(Backend, Device)> {
             if matches!(dev.device_type, DeviceType::Cpu | DeviceType::Accel) {
                 continue;
             }
+            let dev_key = crate::gpu_health::device_key(&dev.description, &dev.kind);
+            if crate::gpu_health::is_blocked(&dev_key) {
+                continue;
+            }
             let backend = match dev.kind.as_str() {
                 #[cfg(windows)]
                 "vulkan" => Backend::Vulkan,
@@ -1007,6 +1015,7 @@ fn load_best_model(path: &Path) -> Result<Model, String> {
     ensure_backends_ready();
     let mut last_error = None;
     for (backend, device) in preferred_gpu_devices() {
+        let dev_key = crate::gpu_health::device_key(&device.description, &device.kind);
         let options = ModelOptions {
             backend,
             device: Some(device),
@@ -1014,7 +1023,12 @@ fn load_best_model(path: &Path) -> Result<Model, String> {
         };
         match Model::load_with(path, &options) {
             Ok(model) => return Ok(model),
-            Err(e) => last_error = Some(e),
+            Err(e) => {
+                if crate::gpu_health::is_device_fault(&e) {
+                    crate::gpu_health::record_failure(&dev_key, &e.to_string());
+                }
+                last_error = Some(e);
+            }
         }
     }
     match Model::load_with(
@@ -1093,9 +1107,9 @@ pub fn prepare(id: &str) -> Result<(), String> {
     };
     let supports_vocabulary = model.supports(Feature::Vocabulary);
     let supports_context_prompt = model.supports(Feature::ContextPrompt);
-    let (max_audio_ms, languages) = model
+    let (max_audio_ms, languages, supports_streaming) = model
         .capabilities()
-        .map(|c| (c.max_audio_ms, c.languages))
+        .map(|c| (c.max_audio_ms, c.languages, c.supports_streaming))
         .unwrap_or_default();
     let mut session = model
         .session_with(&SessionOptions {
@@ -1104,10 +1118,14 @@ pub fn prepare(id: &str) -> Result<(), String> {
         })
         .map_err(|e| format!("No se pudo iniciar la sesión local: {e}"))?;
     // Compile GPU pipelines once per process per model, with minimal non-fallback options.
-    let is_gpu = model
-        .device()
-        .map(|d| matches!(d.device_type, DeviceType::Gpu | DeviceType::Igpu))
-        .unwrap_or_else(|_| !model.backend().eq_ignore_ascii_case("cpu"));
+    let (is_gpu, device_key) = match model.device() {
+        Ok(d) => {
+            let gpu = matches!(d.device_type, DeviceType::Gpu | DeviceType::Igpu);
+            let key = gpu.then(|| crate::gpu_health::device_key(&d.description, &d.kind));
+            (gpu, key)
+        }
+        Err(_) => (!model.backend().eq_ignore_ascii_case("cpu"), None),
+    };
     let needs_warmup = is_gpu
         && warmed_models()
             .lock()
@@ -1128,6 +1146,9 @@ pub fn prepare(id: &str) -> Result<(), String> {
         architecture: arch,
         supports_vocabulary,
         supports_context_prompt,
+        supports_streaming,
+        is_gpu,
+        device_key,
         session,
         _model: model,
         device,
@@ -1323,14 +1344,22 @@ pub fn transcribe_bytes(
     {
         limit = COHERE_MAX_CHUNK_MS;
     }
-    // Models with a window (Whisper: 30 s, Cohere: 35 s) get consecutive chunks; Parakeet takes it whole.
+    // Models with a window (Whisper: 30 s, Cohere: 35 s) split at natural pauses so words are never cut in half.
     let chunk = if limit > 0 {
         (limit as usize * 16).max(16_000)
     } else {
         pcm.len()
     };
+    let ranges: Vec<std::ops::Range<usize>> = if limit > 0 && pcm.len() > chunk {
+        crate::pause_segmenter::split_at_pauses(&pcm, chunk)
+            .into_iter()
+            .map(|(s, e)| s..e)
+            .collect()
+    } else {
+        chunk_ranges(pcm.len(), chunk)
+    };
     let mut texts = vec![];
-    for range in chunk_ranges(pcm.len(), chunk) {
+    for range in ranges {
         let part = &pcm[range];
         let result = match entry.session.run(part, &options) {
             Ok(result) => Ok(result),
@@ -1344,21 +1373,285 @@ pub fn transcribe_bytes(
                 entry.session.run(part, &plain)
             }
             Err(e) => Err(e),
-        }
-        .map_err(|e| format!("Falló la transcripción local: {e}"))?;
-        let text = result.text.trim();
+        };
+        let text = match result {
+            Ok(r) => r.text,
+            // The decode stopped early (budget or a repetition loop): keep what
+            // it produced instead of losing the whole dictation.
+            Err(
+                transcribe_cpp::Error::OutputTruncated { partial: Some(p), .. }
+                | transcribe_cpp::Error::OutputRepetition { partial: Some(p), .. },
+            ) => p.text,
+            Err(e) => {
+                // Only a real device fault blocks the GPU and drops the model;
+                // OOM, unsupported requests or cancellations keep both.
+                if crate::gpu_health::is_device_fault(&e) {
+                    if let Some(key) = entry.device_key.as_deref() {
+                        crate::gpu_health::record_failure(key, &e.to_string());
+                    }
+                    *current = None;
+                    publish_loaded(&current);
+                }
+                return Err(format!("Falló la transcripción local: {e}"));
+            }
+        };
+        let text = text.trim();
         if !text.is_empty() {
             texts.push(text.to_owned());
         }
     }
     touch_last_used();
-    let joined = texts.join(" ");
+    let vocab = dictionary_vocabulary(rules);
+    let joined = crate::local_cleanup::clean_transcript(
+        &texts.join(" "),
+        &vocab,
+        settings.spoken_formatting,
+    );
     // Skip redundant WAV re-parse when Silero VAD already confirmed real speech.
     if speech == Some(true) {
         Ok(joined)
     } else {
         Ok(crate::groq::drop_phantom(&joined, bytes))
     }
+}
+
+/// Whether `model_id` advertises real-time streaming support (e.g. Nemotron 3.5 ASR,
+/// Parakeet Unified English, or a custom streaming GGUF).
+pub fn supports_live_stream(model_id: &str) -> bool {
+    if let Some(s) = spec(model_id) {
+        return s.supports_streaming;
+    }
+    find_custom_entry(model_id).is_some_and(|e| e.supports_streaming)
+}
+
+/// Live local GPU streaming handle for one dictation session.
+/// Tails `<session_dir>/audio.pcm` while the user speaks, feeds 16 kHz chunks
+/// into `transcribe_cpp::Stream`, and emits partial text updates. On finish,
+/// returns `Some(text)` when streaming succeeded or `None` so the caller can
+/// fall back seamlessly to whole-clip transcription.
+pub struct LiveLocalStream {
+    stop: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<Option<String>>>,
+}
+
+impl LiveLocalStream {
+    /// `still_active` reports whether the dictation is still recording or paused;
+    /// once it stays false for `ORPHAN_GRACE` without `finish`/`abort` (e.g. the
+    /// stop path failed before reaching transcription), the worker ends on its
+    /// own so it never keeps the loaded model locked.
+    pub fn start(
+        session_dir: PathBuf,
+        settings: Settings,
+        rules: Vec<Rule>,
+        on_partial: impl Fn(String) + Send + 'static,
+        still_active: impl Fn() -> bool + Send + 'static,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let cancel_flag = cancel.clone();
+        let worker = std::thread::Builder::new()
+            .name("whispera-local-stream".into())
+            .spawn(move || {
+                run_live_stream(
+                    session_dir,
+                    settings,
+                    rules,
+                    stop_flag,
+                    cancel_flag,
+                    on_partial,
+                    still_active,
+                )
+            })
+            .ok();
+        Self {
+            stop,
+            cancel,
+            worker,
+        }
+    }
+
+    /// Cancels without waiting: the worker may still be loading the model (seconds),
+    /// and cancel/save run under the engine gate. It notices the flag within one
+    /// poll and releases the model lock by itself.
+    pub fn abort(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::SeqCst);
+        drop(self.worker.take());
+    }
+
+    pub fn finish(&mut self) -> Option<String> {
+        self.stop.store(true, Ordering::SeqCst);
+        self.worker.take().and_then(|h| h.join().ok().flatten())
+    }
+}
+
+impl Drop for LiveLocalStream {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+const ORPHAN_GRACE: Duration = Duration::from_secs(8);
+
+/// Input samples per resampler period (`rate / gcd(rate, 16 kHz)`): feeding
+/// whole periods keeps every chunk on the same output phase instead of
+/// dropping the remainder samples of each read (audible drift over a take).
+fn resample_period(rate: u32) -> usize {
+    if rate == 0 {
+        return 1;
+    }
+    (u64::from(rate) / gcd_u64(u64::from(rate), 16_000)).max(1) as usize
+}
+
+/// Bytes of 16-bit mono PCM to consume now: whole resampler periods while the
+/// take is running, everything (even-aligned) once it stopped.
+fn stream_read_len(available: u64, rate: u32, stopping: bool) -> usize {
+    let even = (available as usize) & !1;
+    if stopping {
+        return even;
+    }
+    let period_bytes = resample_period(rate) * 2;
+    even / period_bytes * period_bytes
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_live_stream(
+    session_dir: PathBuf,
+    settings: Settings,
+    rules: Vec<Rule>,
+    stop: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    on_partial: impl Fn(String),
+    still_active: impl Fn() -> bool,
+) -> Option<String> {
+    if !supports_live_stream(&settings.local_model) {
+        return None;
+    }
+    let resolved = resolve_installed_model(&settings.local_model).ok()?;
+    prepare(&resolved.id).ok()?;
+
+    // Wait briefly for `session.json` and `audio.pcm` to appear.
+    let manifest_path = session_dir.join("session.json");
+    let pcm_path = session_dir.join("audio.pcm");
+    let wait_until = Instant::now() + Duration::from_secs(2);
+    let sample_rate = loop {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        if let Ok(raw) = std::fs::read(&manifest_path) {
+            if let Ok(manifest) = serde_json::from_slice::<crate::audio::Manifest>(&raw) {
+                if manifest.sample_rate > 0 {
+                    break manifest.sample_rate;
+                }
+            }
+        }
+        if Instant::now() >= wait_until || stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let mut current = loaded();
+    let entry = current.as_mut()?;
+    // Streaming is only enabled on GPU devices, matching Hex's policy.
+    if !entry.is_gpu || !entry.supports_streaming || entry.id != resolved.id {
+        return None;
+    }
+    let language = language_for(
+        &settings.language,
+        resolved.language_hint,
+        resolved.locale_hint,
+        &entry.languages,
+    );
+    let options = build_run_options(
+        &entry.architecture,
+        language,
+        entry.supports_vocabulary,
+        entry.supports_context_prompt,
+        &rules,
+    );
+    let mut stream = match entry.session.stream(&options, &StreamOptions::default()) {
+        Ok(s) => s,
+        Err(_) => return None,
+    };
+
+    let mut offset = 0u64;
+    let mut fed_samples = 0usize;
+    let mut last_partial = String::new();
+    let min_bytes = ((sample_rate as usize) / 6).max(1600) * 2; // ~166 ms of i16 mono
+    let mut read_buf = Vec::with_capacity(min_bytes * 2);
+    let mut inactive_since: Option<Instant> = None;
+
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            stream.reset();
+            return None;
+        }
+        let stopping = stop.load(Ordering::SeqCst);
+        if !stopping {
+            if still_active() {
+                inactive_since = None;
+            } else if inactive_since.get_or_insert_with(Instant::now).elapsed() >= ORPHAN_GRACE {
+                stream.reset();
+                return None;
+            }
+        }
+        if let Ok(meta) = std::fs::metadata(&pcm_path) {
+            let available = stream_read_len(meta.len().saturating_sub(offset), sample_rate, stopping);
+            if available >= min_bytes || (stopping && available >= 2) {
+                if let Ok(mut file) = std::fs::File::open(&pcm_path) {
+                    use std::io::{Read, Seek, SeekFrom};
+                    if file.seek(SeekFrom::Start(offset)).is_ok() {
+                        read_buf.resize(available, 0);
+                        if file.read_exact(&mut read_buf).is_ok() {
+                            offset += available as u64;
+                            let pcm_16k = resample_le_i16_mono_to_16k(&read_buf, sample_rate);
+                            if !pcm_16k.is_empty() {
+                                fed_samples += pcm_16k.len();
+                                match stream.feed(&pcm_16k) {
+                                    Ok(update) => {
+                                        if update.result_changed {
+                                            let text = stream.text().full.trim().to_owned();
+                                            if !text.is_empty() && text != last_partial {
+                                                last_partial = text.clone();
+                                                on_partial(text);
+                                            }
+                                        }
+                                    }
+                                    Err(_) => {
+                                        stream.reset();
+                                        return None;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if stopping {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+
+    if cancel.load(Ordering::SeqCst) || fed_samples < 1_600 {
+        stream.reset();
+        return None;
+    }
+    if stream.finalize().is_err() {
+        stream.reset();
+        return None;
+    }
+    let raw = stream.text().full;
+    drop(stream);
+    touch_last_used();
+    let vocab = dictionary_vocabulary(&rules);
+    let cleaned = crate::local_cleanup::clean_transcript(&raw, &vocab, settings.spoken_formatting);
+    (!cleaned.trim().is_empty()).then_some(cleaned)
 }
 
 /// Extracts `(sample_rate, pcm_le_bytes)` directly from a standard 16-bit mono PCM WAV
@@ -1948,6 +2241,35 @@ mod tests {
         assert!(ctx_only.vocabulary.is_empty());
         assert!(ctx_only.prompt.as_deref().is_some_and(|p| p.contains("Syka")));
         assert!(ctx_only.family.is_none());
+    }
+
+    #[test]
+    fn live_stream_reads_whole_resampler_periods_until_stopped() {
+        assert_eq!(resample_period(16_000), 1);
+        assert_eq!(resample_period(48_000), 3);
+        assert_eq!(resample_period(44_100), 441);
+        assert_eq!(resample_period(0), 1);
+        // 48 kHz: 1001 samples available -> 999 consumed (333 whole periods), 2 kept for later.
+        assert_eq!(stream_read_len(2_002, 48_000, false), 1_998);
+        assert_eq!(stream_read_len(2_003, 48_000, false), 1_998);
+        // Once stopped, the tail is consumed entirely (even-aligned).
+        assert_eq!(stream_read_len(2_003, 48_000, true), 2_002);
+        // 44.1 kHz: one period is 441 samples (882 bytes).
+        assert_eq!(stream_read_len(800, 44_100, false), 0);
+        assert_eq!(stream_read_len(1_000, 44_100, false), 882);
+        // Chunked resampling of whole periods matches one-shot resampling in length.
+        let pcm: Vec<u8> = (0..48_000u32).flat_map(|i| ((i % 200) as i16 * 50).to_le_bytes()).collect();
+        let whole = resample_le_i16_mono_to_16k(&pcm, 48_000).len();
+        let mut chunked = 0;
+        let mut offset = 0usize;
+        for step in [10_002usize, 7_000, 31_337, 50_000] {
+            let take = stream_read_len((pcm.len() - offset).min(step) as u64, 48_000, false);
+            chunked += resample_le_i16_mono_to_16k(&pcm[offset..offset + take], 48_000).len();
+            offset += take;
+        }
+        let tail = stream_read_len((pcm.len() - offset) as u64, 48_000, true);
+        chunked += resample_le_i16_mono_to_16k(&pcm[offset..offset + tail], 48_000).len();
+        assert_eq!(chunked, whole);
     }
 
     #[test]

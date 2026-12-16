@@ -11,6 +11,7 @@ mod convert;
 mod updates;
 mod update_transport;
 mod audio;
+mod autostop;
 mod capture_history;
 mod capture_finalize;
 mod capture_session;
@@ -23,9 +24,13 @@ mod video_transcript;
 mod screen_capture;
 mod engine;
 mod floating_window;
+mod gpu_health;
 mod groq;
 mod local_asr;
+mod local_cleanup;
 mod local_models_custom;
+mod pause_segmenter;
+mod stt_providers;
 mod video_timing;
 mod lossless_upload;
 mod image_clipboard;
@@ -122,11 +127,12 @@ async fn snapshot(app: tauri::AppHandle) -> Result<Snapshot, String> {
         let store = app.state::<Store>();
         let settings: Settings = store.get("settings")?;
         health::set_watchdog(&app, settings.watchdog);
+        let key_configured = stt_providers::active_profile_ready(&settings);
         Ok(Snapshot {
             settings,
             rules: store.get("rules")?,
             history: store.history()?,
-            key_configured: groq::api_key().is_ok(),
+            key_configured,
             logs: store.logs()?,
             native: true,
         })
@@ -208,6 +214,65 @@ async fn local_model_import_hf(
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn stt_profile_statuses(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<Vec<stt_providers::SttProfileStatus>, String> {
+    local_models_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings: Settings = app.state::<Store>().get("settings")?;
+        Ok(stt_providers::profile_statuses(&settings))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn save_stt_profile_key(
+    window: tauri::WebviewWindow,
+    profile_id: String,
+    key: String,
+) -> Result<(), String> {
+    local_models_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || stt_providers::save_key(&profile_id, &key))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn delete_stt_profile_key(
+    window: tauri::WebviewWindow,
+    profile_id: String,
+) -> Result<(), String> {
+    local_models_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || stt_providers::delete_key(&profile_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn test_stt_profile(
+    window: tauri::WebviewWindow,
+    profile: stt_providers::SttProfile,
+    key_override: Option<String>,
+) -> Result<stt_providers::SttTestResult, String> {
+    local_models_window(&window)?;
+    stt_providers::test_profile(&profile, key_override).await
+}
+#[tauri::command]
+async fn gpu_health_status(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<gpu_health::GpuFailure>, String> {
+    local_models_window(&window)?;
+    tauri::async_runtime::spawn_blocking(gpu_health::failures)
+        .await
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn gpu_health_reset(window: tauri::WebviewWindow) -> Result<(), String> {
+    local_models_window(&window)?;
+    tauri::async_runtime::spawn_blocking(gpu_health::reset)
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn read_settings(app: tauri::AppHandle) -> Result<Settings, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let settings: Settings = app.state::<Store>().get("settings")?;
@@ -265,6 +330,8 @@ async fn save_settings(
         }
         shortcuts::update(&app, &old.hotkey, &settings.hotkey)?;
         store.put("settings", &settings)?;
+        // A removed profile's key must not survive for a future profile that reuses its id.
+        stt_providers::forget_removed_profile_keys(&old.stt_profiles, &settings.stt_profiles);
         local_asr::set_custom_models_dir(&settings.models_dir);
         wallpaper::remove_replaced(&old.app_background_image, &settings.app_background_image);
         health::set_watchdog(&app, settings.watchdog);
@@ -1233,6 +1300,12 @@ fn main() {
             local_model_import,
             local_models_scan_hf,
             local_model_import_hf,
+            stt_profile_statuses,
+            save_stt_profile_key,
+            delete_stt_profile_key,
+            test_stt_profile,
+            gpu_health_status,
+            gpu_health_reset,
             save_settings,
             wallpaper::settings_wallpaper_store,
             read_settings,

@@ -2,11 +2,28 @@ import { invoke } from "@tauri-apps/api/core";
 import { finishHotkeyCapture } from './hotkey-capture';
 import {BUNDLED_WALLPAPER,DEFAULT_APP_BACKGROUND,DEFAULT_APP_THEME} from './app-theme-data';
 export const native = "__TAURI_INTERNALS__" in window;
-export type Settings = { model: string; language: string; hotkey: string; color: string; pattern: "wave" | "stairs"; placement: "right" | "left" | "top" | "bottom"; autoCopy: boolean; autoPaste: boolean; soundTheme: string; sounds: boolean; recorderScale: number; dictationArtwork?: "original" | "metallic" | "realistic"; metallicColor?: string; metallicOriginal?: boolean; artworkColors?: Record<string, string>; appTheme?: string; appBackground?: string; appBackgroundImage?: string; appBackgroundDim?: number; trimSilence: boolean; watchdog: boolean; incrementalTranscription: boolean; microphone?: string; transcriptionEngine?: "groq" | "local"; localModel?: string; modelsDir?: string };
+export type SttProviderKind = "openai_compat" | "deepgram" | "elevenlabs";
+export type SttAuthMode = "bearer" | "token" | "xi_api_key" | "header" | "none";
+export type SttProfile = {
+  id: string;
+  name: string;
+  kind: SttProviderKind;
+  baseUrl: string;
+  model: string;
+  authMode: SttAuthMode;
+  authHeader: string;
+  extraHeaders: Record<string, string>;
+  responseFormat: "auto" | "verbose_json" | "json" | "text";
+  timeoutSecs: number;
+};
+export type SttProfileStatus = { id: string; hasKey: boolean };
+export type SttTestResult = { ok: boolean; status: number; latencyMs: number; message: string };
+export type GpuFailure = { device: string; driver: string; reason: string; at: number };
+export type Settings = { model: string; language: string; hotkey: string; color: string; pattern: "wave" | "stairs"; placement: "right" | "left" | "top" | "bottom"; autoCopy: boolean; autoPaste: boolean; soundTheme: string; sounds: boolean; recorderScale: number; dictationArtwork?: "original" | "metallic" | "realistic"; metallicColor?: string; metallicOriginal?: boolean; artworkColors?: Record<string, string>; appTheme?: string; appBackground?: string; appBackgroundImage?: string; appBackgroundDim?: number; trimSilence: boolean; watchdog: boolean; incrementalTranscription: boolean; microphone?: string; transcriptionEngine?: "groq" | "cloud" | "local"; localModel?: string; modelsDir?: string; activeSttProfile?: string; sttProfiles?: SttProfile[]; spokenFormatting?: boolean; autoStopSecs?: number };
 export type Rule = { id: string; source: string; target: string; enabled: boolean };
 export type Transcript = { id: string; timestamp: string; text: string };
 export type Snapshot = { settings: Settings; rules: Rule[]; history: Transcript[]; keyConfigured: boolean; logs: string[]; native: boolean };
-const defaults: Snapshot = { settings: { model: "whisper-large-v3-turbo", language: "es", hotkey: "|", color: "#000000", pattern: "wave", placement: "right", autoCopy: true, autoPaste: true, soundTheme: 'cristal', sounds: true, recorderScale: .85, dictationArtwork: "original", metallicColor: "#ffffff", metallicOriginal: true, artworkColors: {}, appTheme:DEFAULT_APP_THEME, appBackground:DEFAULT_APP_BACKGROUND, appBackgroundImage:BUNDLED_WALLPAPER, appBackgroundDim:74, trimSilence: true, watchdog: true, incrementalTranscription: true, microphone: "", transcriptionEngine: "groq", localModel: "parakeet-v3", modelsDir: "" }, rules: [], history: [], keyConfigured: false, logs: [], native: false };
+const defaults: Snapshot = { settings: { model: "whisper-large-v3-turbo", language: "es", hotkey: "|", color: "#000000", pattern: "wave", placement: "right", autoCopy: true, autoPaste: true, soundTheme: 'cristal', sounds: true, recorderScale: .85, dictationArtwork: "original", metallicColor: "#ffffff", metallicOriginal: true, artworkColors: {}, appTheme:DEFAULT_APP_THEME, appBackground:DEFAULT_APP_BACKGROUND, appBackgroundImage:BUNDLED_WALLPAPER, appBackgroundDim:74, trimSilence: true, watchdog: true, incrementalTranscription: true, microphone: "", transcriptionEngine: "groq", localModel: "parakeet-v3", modelsDir: "", activeSttProfile: "groq", sttProfiles: [], spokenFormatting: false, autoStopSecs: 0 }, rules: [], history: [], keyConfigured: false, logs: [], native: false };
 let preview: Snapshot = structuredClone(defaults);
 try {
   const stored=localStorage.getItem("whispera-v2-preview");
@@ -50,4 +67,33 @@ export async function importKey() {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const path = await open({ directory: true, multiple: false, title: "Seleccionar carpeta .local de Whispera anterior" });
   if (path) await invoke("import_groq_key", { path });
+}
+export async function sttProfileStatuses(): Promise<SttProfileStatus[]> {
+  if (!native) return [];
+  const res = await invoke<SttProfileStatus[]>("stt_profile_statuses");
+  return Array.isArray(res) ? res : [];
+}
+export async function saveSttProfileKey(profileId: string, key: string): Promise<void> {
+  if (!native) throw Error("La clave solo se guarda desde la app nativa, nunca en esta vista previa.");
+  await invoke("save_stt_profile_key", { profileId, key });
+}
+export async function deleteSttProfileKey(profileId: string): Promise<void> {
+  if (!native) throw Error("Solo disponible en la app nativa.");
+  await invoke("delete_stt_profile_key", { profileId });
+}
+export async function testSttProfile(profile: SttProfile, keyOverride?: string): Promise<SttTestResult> {
+  if (!native) throw Error("La prueba de conexión requiere la app nativa.");
+  return invoke<SttTestResult>("test_stt_profile", {
+    profile,
+    keyOverride: keyOverride?.trim() ? keyOverride.trim() : null,
+  });
+}
+export async function gpuHealthStatus(): Promise<GpuFailure[]> {
+  if (!native) return [];
+  const res = await invoke<GpuFailure[]>("gpu_health_status");
+  return Array.isArray(res) ? res : [];
+}
+export async function gpuHealthReset(): Promise<void> {
+  if (!native) return;
+  await invoke("gpu_health_reset");
 }

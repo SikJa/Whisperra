@@ -1,5 +1,4 @@
 use crate::storage::{Rule, Settings};
-use reqwest::multipart;
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
@@ -8,7 +7,8 @@ use std::{
 
 fn client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    CLIENT.get_or_init(|| reqwest::Client::builder()
+    // Never follow a redirect to another origin: custom auth headers would follow it.
+    CLIENT.get_or_init(|| crate::stt_providers::http_client_builder()
         .timeout(std::time::Duration::from_secs(180))
         // An unreachable network fails in seconds instead of holding "processing"
         // for the whole request timeout.
@@ -18,53 +18,43 @@ fn client() -> Result<&'static reqwest::Client, String> {
         .as_ref().map_err(Clone::clone)
 }
 
-/// Opens the connection to Groq ahead of the upload: resolving the name and the TLS
-/// handshake otherwise happen after the user stopped speaking. Nothing is sent but an
-/// unauthenticated request for the service root; its answer is discarded.
-pub fn warm() {
-    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// Opens the connection to the active remote STT host ahead of the upload:
+/// resolving the name and the TLS handshake otherwise happen after the user
+/// stopped speaking. Nothing is sent but an unauthenticated HEAD for the host root.
+pub fn warm_for(settings: &Settings) {
+    let profile = crate::stt_providers::active_profile(settings);
+    if let Ok(mut parsed) = reqwest::Url::parse(&profile.base_url) {
+        parsed.set_path("/");
+        parsed.set_query(None);
+        warm_url(parsed.as_str());
+    }
+}
+
+fn warm_url(target: &str) {
+    static LAST: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
     {
         let Ok(mut last) = LAST.lock() else { return; };
         // A pooled connection stays usable for a while; do not reopen it per keypress.
-        if last.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(45)) { return; }
-        *last = Some(std::time::Instant::now());
+        if last
+            .as_ref()
+            .is_some_and(|(u, at)| u == target && at.elapsed() < std::time::Duration::from_secs(45))
+        {
+            return;
+        }
+        *last = Some((target.to_owned(), std::time::Instant::now()));
     }
     let Ok(client) = client() else { return; };
+    let url = target.to_owned();
     tauri::async_runtime::spawn(async move {
-        let _ = client.head("https://api.groq.com/").timeout(std::time::Duration::from_secs(5)).send().await;
+        let _ = client.head(&url).timeout(std::time::Duration::from_secs(5)).send().await;
     });
 }
 
-static CACHED_KEY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
 pub fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new("Whispera.Desktop.Preview", "groq")
-        .map_err(|_| "No se pudo abrir el almacen seguro de credenciales del sistema".into())
-}
-/// Reads the Groq API key from the process cache, hitting Windows Credential Manager
-/// only once per session instead of twice on every dictation.
-pub fn api_key() -> Result<String, String> {
-    if let Ok(guard) = CACHED_KEY.lock() {
-        if let Some(key) = guard.as_ref() {
-            return Ok(key.clone());
-        }
-    }
-    let key = entry()?
-        .get_password()
-        .map_err(|_| "Configura la clave de Groq en Transcripcion".to_owned())?;
-    if let Ok(mut guard) = CACHED_KEY.lock() {
-        *guard = Some(key.clone());
-    }
-    Ok(key)
+    crate::stt_providers::keyring_entry(crate::stt_providers::DEFAULT_GROQ_ID)
 }
 pub fn save_key(key: &str) -> Result<(), String> {
-    entry()?
-        .set_password(key)
-        .map_err(|_| "El sistema no pudo guardar la credencial de forma segura".to_owned())?;
-    if let Ok(mut guard) = CACHED_KEY.lock() {
-        *guard = Some(key.to_owned());
-    }
-    Ok(())
+    crate::stt_providers::save_key(crate::stt_providers::DEFAULT_GROQ_ID, key)
 }
 pub fn corrections(text: &str, rules: &[Rule]) -> String {
     corrections_many(&[text], rules).pop().unwrap_or_default()
@@ -467,68 +457,57 @@ fn analyze_and_prepare_wav(mut bytes: Vec<u8>) -> (Vec<u8>, bool, bool, bool) {
 }
 
 async fn request_prepared(prepared: PreparedUpload, settings: &Settings, rules: &[Rule], granularity: Option<&str>) -> Result<serde_json::Value, String> {
-    send_prepared(prepared, settings, rules, granularity,
-        "https://api.groq.com/openai/v1/audio/transcriptions", api_key).await
+    let profile = crate::stt_providers::active_profile(settings);
+    request_prepared_with(prepared, settings, rules, granularity, &profile, || {
+        crate::stt_providers::resolve_auth_key(&profile)
+    })
+    .await
 }
 
-async fn send_prepared(prepared: PreparedUpload, settings: &Settings, rules: &[Rule], granularity: Option<&str>, url: &str,
-    read_key: impl FnOnce() -> Result<String, String>) -> Result<serde_json::Value, String> {
-    if prepared.silent { return Ok(serde_json::json!({"text":"","words":[],"segments":[]})); }
-    let key = read_key()?;
-    let build_form = |bytes: Vec<u8>| {
-        let file = multipart::Part::bytes(bytes).file_name(format!("audio.{}", prepared.extension));
-        let mut form = multipart::Form::new()
-            .part("file", file)
-            .text("model", settings.model.clone())
-            // verbose_json always: its per-segment no_speech_prob is what lets us
-            // discard words Whisper invents over background noise.
-            .text("response_format", "verbose_json")
-            .text("temperature", "0");
-        if let Some(value) = granularity {
-            form = form.text("timestamp_granularities[]", value.to_owned());
-            if value != "segment" {
-                form = form.text("timestamp_granularities[]", "segment");
-            }
-        }
-        if !rules.is_empty() {
-            form = form.text("prompt", prompt(rules));
-        }
-        if settings.language != "auto" {
-            form = form.text("language", settings.language.clone());
-        }
-        form
-    };
-    let http = client()?;
-    let response = match http
-        .post(url)
-        .bearer_auth(&key)
-        .multipart(build_form(prepared.bytes.clone()))
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        // Retry once immediately on non-timeout transport errors (e.g. a stale pooled socket).
-        Err(err) if !err.is_timeout() => http
-            .post(url)
-            .bearer_auth(&key)
-            .multipart(build_form(prepared.bytes))
-            .send()
-            .await
-            .map_err(|_| "No se pudo conectar con Groq. El audio original sigue disponible.")?,
-        Err(_) => return Err("No se pudo conectar con Groq. El audio original sigue disponible.".into()),
-    };
-    crate::trace::mark("groq respondio");
-    if !response.status().is_success() {
-        return Err(http_error(response.status().as_u16()));
+/// Sends one prepared upload to `profile`, reading the credential right before
+/// the request (never earlier, never persisted) and applying the shared
+/// hallucination filters and deterministic cleanup to the answer.
+async fn request_prepared_with(
+    prepared: PreparedUpload,
+    settings: &Settings,
+    rules: &[Rule],
+    granularity: Option<&str>,
+    profile: &crate::stt_providers::SttProfile,
+    read_key: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<serde_json::Value, String> {
+    if prepared.silent {
+        return Ok(serde_json::json!({"text":"","words":[],"segments":[]}));
     }
-    let mut json: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|_| "Groq devolvio una respuesta no valida")?;
-    crate::trace::mark("respuesta leida");
+    profile.validate()?;
+    let key = read_key()?;
+    let http = client()?;
+    let mut json = crate::stt_providers::transcribe_with_key(
+        http,
+        profile,
+        key,
+        prepared.bytes,
+        &prepared.extension,
+        &settings.language,
+        rules,
+        granularity,
+    )
+    .await?;
+    crate::trace::mark("proveedor respondio");
     suppress_background_closing(&mut json, prepared.background);
     drop_silent_segments(&mut json);
     drop_phantom_text(&mut json, prepared.speech);
+    if let Some(text) = json.get("text").and_then(|v| v.as_str()).map(str::to_owned) {
+        let vocab: Vec<String> = rules
+            .iter()
+            .filter(|r| r.enabled && !r.target.trim().is_empty())
+            .map(|r| r.target.trim().to_owned())
+            .collect();
+        let cleaned =
+            crate::local_cleanup::clean_transcript(&text, &vocab, settings.spoken_formatting);
+        if let Some(obj) = json.as_object_mut() {
+            obj.insert("text".into(), serde_json::Value::String(cleaned));
+        }
+    }
     Ok(json)
 }
 
@@ -768,18 +747,6 @@ fn drop_silent_segments(json: &mut serde_json::Value) {
     }
 }
 
-// A bare status code does not tell the user whether to fix the key or wait.
-fn http_error(status: u16) -> String {
-    let reason = match status {
-        401 | 403 => "la clave Groq es inválida o fue revocada. Revisala en Configuración".into(),
-        413 => "el audio supera el tamaño que acepta Groq".into(),
-        429 => "se alcanzó el límite de uso de Groq. Esperá unos minutos".into(),
-        500..=599 => format!("Groq no está disponible ahora (HTTP {status}). Probá de nuevo en unos minutos"),
-        _ => format!("Groq respondió HTTP {status}"),
-    };
-    format!("No se pudo transcribir: {reason}. El audio original sigue disponible para reintentar.")
-}
-
 fn suppress_background_closing(json: &mut serde_json::Value, background: bool) {
     let normalized: String=json["text"].as_str().unwrap_or("").chars().filter(|c|c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     if background && normalized == "gracias" {
@@ -867,7 +834,7 @@ mod tests {
     fn prepared_attempts_preserve_payload_options_sanitization_and_fresh_credentials() {
         use std::io::{BufRead, BufReader, Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/fixture", server.local_addr().unwrap());
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
             let mut requests = Vec::new();
             for attempt in 0..3 {
@@ -901,9 +868,12 @@ mod tests {
         tauri::async_runtime::block_on(async {
             for attempt in 0..3 {
                 let prepared = PreparedUpload { bytes: payload.clone(), extension: "wav".into(), background: true, silent: false, speech: false };
-                let result = send_prepared(prepared, &settings, &rules, Some("word"), &url, || {
+                let mut profile = crate::stt_providers::groq_preset(&settings.model);
+                profile.id = "fixture".into();
+                profile.base_url = url.clone();
+                let result = request_prepared_with(prepared, &settings, &rules, Some("word"), &profile, || {
                     reads += 1;
-                    Ok(format!("synthetic-key-{reads}"))
+                    Ok(Some(format!("synthetic-key-{reads}")))
                 }).await;
                 if attempt < 2 { assert!(result.unwrap_err().contains("HTTP 500")); }
                 else { let result = result.unwrap(); assert_eq!(result["text"], ""); assert_eq!(result["words"], serde_json::json!([])); }
@@ -1179,14 +1149,6 @@ mod tests {
         let mut quiet_but_confident = serde_json::json!({"text":" Gracias.","segments":[{"start":0.0,"end":1.0,"text":" Gracias.","no_speech_prob":0.1,"avg_logprob":-0.3}]});
         drop_silent_segments(&mut quiet_but_confident);
         assert_eq!(quiet_but_confident["text"], " Gracias.");
-    }
-    #[test]
-    fn http_errors_explain_what_to_do() {
-        assert!(http_error(401).contains("clave"));
-        assert!(http_error(429).contains("límite"));
-        assert!(http_error(503).contains("503"));
-        assert!(http_error(418).contains("418"));
-        for status in [401, 413, 429, 503, 418] { assert!(http_error(status).contains("reintentar")); }
     }
     #[test]
     fn rules_reject_duplicates_and_noops() {

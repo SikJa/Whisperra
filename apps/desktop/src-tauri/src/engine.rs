@@ -34,6 +34,7 @@ pub struct Engine {
     paste_target_pending: Mutex<Option<PasteTarget>>,
     paste_focus_gate: Mutex<()>,
     pub live: Mutex<std::collections::HashMap<String, crate::incremental::Live>>,
+    local_stream: Mutex<Option<(String, crate::local_asr::LiveLocalStream)>>,
     closed: Arc<AtomicBool>,
 }
 impl Drop for Engine {
@@ -128,6 +129,7 @@ impl Engine {
             paste_target_pending: Mutex::new(None),
             paste_focus_gate: Mutex::new(()),
             live: Mutex::new(std::collections::HashMap::new()),
+            local_stream: Mutex::new(None),
             closed,
         })
     }
@@ -279,21 +281,61 @@ fn control_locked(
                     return Err(format!("Instalá el modelo local {name} en Configuración › Transcripción"));
                 }
                 crate::local_asr::preload(&settings);
-            } else if groq::api_key().is_err() {
-                return Err("Configura o importa la clave Groq antes de grabar".into());
+            } else if !crate::stt_providers::active_profile_ready(&settings) {
+                return Err(crate::stt_providers::active_profile_missing_key_error(&settings));
             } else {
-                groq::warm();
+                groq::warm_for(&settings);
             }
             if !["recording", "paused"].contains(&state.phase.as_str()) {
                 system_audio::restore(&engine.mute_journal)?;
             }
             let id = engine.recorder.start(&settings.microphone)?;
             log_microphone_latency(app.clone(), engine.recorder.state.clone(), pressed);
+            // Hands-free silence auto-stop watcher (when enabled in settings).
+            if settings.auto_stop_secs > 0.0 {
+                spawn_autostop_watcher(app.clone(), engine.recorder.clone(), id.clone(), f64::from(settings.auto_stop_secs));
+            }
+            // Local GPU streaming for models that advertise streaming (e.g. Nemotron 3.5 / Parakeet Unified EN).
+            if local
+                && settings.incremental_transcription
+                && crate::local_asr::supports_live_stream(&settings.local_model)
+            {
+                let dir = engine.recorder.root.join(&id);
+                let view = engine.recorder.clone();
+                let watch = engine.recorder.clone();
+                let session_id = id.clone();
+                let watched_id = id.clone();
+                let stream = crate::local_asr::LiveLocalStream::start(
+                    dir,
+                    settings.clone(),
+                    rules.clone(),
+                    move |partial| {
+                        view.change(|s| {
+                            if s.session == session_id && s.phase == "recording" {
+                                s.text = partial;
+                            }
+                        });
+                    },
+                    move || {
+                        let s = watch.snapshot();
+                        s.session == watched_id && ["recording", "paused"].contains(&s.phase.as_str())
+                    },
+                );
+                if let Ok(mut slot) = engine.local_stream.lock() {
+                    if let Some((_, mut previous)) = slot.take() {
+                        previous.abort();
+                    }
+                    *slot = Some((id.clone(), stream));
+                }
+            }
             // A local model transcribes the whole take in well under a second, so
-            // the windowed upload pipeline only matters for Groq. Defer writing
+            // the windowed upload pipeline only matters for remote providers. Defer writing
             // incremental-plan.json off the synchronous hotkey-start path so disk
             // I/O never delays starting the mic or showing the recorder.
-            if settings.incremental_transcription && !local {
+            if settings.incremental_transcription
+                && !local
+                && crate::stt_providers::supports_word_timestamps(&settings)
+            {
                 let dir = engine.recorder.root.join(&id);
                 let stop = Arc::new(AtomicBool::new(false));
                 let signal = stop.clone();
@@ -377,8 +419,10 @@ fn control_locked(
             if action == "stop" {
                 crate::trace::begin();
                 // A long take outlives the pooled connection: reopen it during the tail.
-                if app.state::<Store>().get::<Settings>("settings").is_ok_and(|s| s.transcription_engine != "local") {
-                    groq::warm();
+                if let Ok(s) = app.state::<Store>().get::<Settings>("settings") {
+                    if s.transcription_engine != "local" {
+                        groq::warm_for(&s);
+                    }
                 }
             }
             if action == "stop" && state.phase == "recording" {
@@ -402,6 +446,11 @@ fn control_locked(
             if action == "stop" {
                 schedule(app.clone(), &engine, id, true)?;
             } else {
+                if let Ok(mut slot) = engine.local_stream.lock() {
+                    if let Some((_, mut stream)) = slot.take() {
+                        stream.abort();
+                    }
+                }
                 *engine
                     .paste_target_pending
                     .lock()
@@ -495,6 +544,67 @@ pub(crate) fn take_active(app: &tauri::AppHandle) -> bool {
 }
 fn hide_after_completion(live_dictation: bool, state: &RecordingState) -> bool {
     live_dictation && state.phase == "done" && state.error.is_empty()
+}
+fn spawn_autostop_watcher(
+    app: tauri::AppHandle,
+    recorder: Recorder,
+    session_id: String,
+    secs: f64,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut detector = crate::autostop::AutoStop::new(secs);
+        if !detector.enabled() {
+            return;
+        }
+        let mut last = std::time::Instant::now();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let now = std::time::Instant::now();
+            let dt = now.duration_since(last).as_secs_f64();
+            last = now;
+            let snap = recorder.snapshot();
+            if snap.session != session_id {
+                break;
+            }
+            match snap.phase.as_str() {
+                "recording" => {
+                    if detector.push_peak(snap.level, dt) {
+                        let app_stop = app.clone();
+                        let expected = session_id.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            // Same preconditions as a manual stop: never race an update install.
+                            let Ok(_updating) = crate::updates::work(&app_stop) else {
+                                return;
+                            };
+                            let engine = app_stop.state::<Engine>();
+                            let Ok(_guard) = engine.gate.lock() else {
+                                return;
+                            };
+                            let current = engine.recorder.snapshot();
+                            if current.session == expected
+                                && current.phase == "recording"
+                                && !engine.processing.load(Ordering::SeqCst)
+                            {
+                                let _ = control_locked(
+                                    &app_stop,
+                                    &engine,
+                                    &current,
+                                    "stop",
+                                    std::time::Instant::now(),
+                                    None,
+                                );
+                            }
+                        })
+                        .await;
+                        break;
+                    }
+                }
+                // Silence while paused is not "after speaking": resume starts a fresh count.
+                "paused" => detector.pause(),
+                _ => break,
+            }
+        }
+    });
 }
 /// Logs how long the microphone took to open and to deliver its first audio after the shortcut.
 /// Speech before the first audio is not recorded, so this is the delay the user feels at the start.
@@ -800,6 +910,30 @@ async fn transcribe(app: &tauri::AppHandle, id: &str) -> Result<(String, Setting
         // Missing/failed parts are retried below from the durable PCM.
         let _ = job.task.await;
     }
+    let local_stream = engine
+        .local_stream
+        .lock()
+        .ok()
+        .and_then(|mut slot| {
+            if slot.as_ref().is_some_and(|(sid, _)| sid == id) {
+                slot.take().map(|(_, s)| s)
+            } else {
+                None
+            }
+        });
+    if let Some(mut stream) = local_stream {
+        let streamed = tauri::async_runtime::spawn_blocking(move || stream.finish())
+            .await
+            .ok()
+            .flatten();
+        if let Some(raw_streamed) = streamed {
+            if !raw_streamed.trim().is_empty() {
+                crate::trace::mark("stream local");
+                let final_text = groq::corrections(&raw_streamed, &rules);
+                return Ok((final_text, settings));
+            }
+        }
+    }
     let text = if crate::incremental::enabled(&dir) {
         crate::incremental::finish(&dir).await?
     } else {
@@ -881,6 +1015,11 @@ pub fn shutdown(app: &tauri::AppHandle) {
     let engine = app.state::<Engine>();
     // Quitting or updating must still finish the recording if a worker panicked.
     let _guard = engine.gate.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(mut slot) = engine.local_stream.lock() {
+        if let Some((_, mut stream)) = slot.take() {
+            stream.abort();
+        }
+    }
     if ["recording", "paused"].contains(&engine.recorder.snapshot().phase.as_str()) {
         let _ = engine.recorder.stop();
     }
