@@ -273,8 +273,9 @@ pub async fn transcribe_raw_wav_bytes(
 ) -> Result<String, String> {
     if settings.transcription_engine == "local" {
         let local = settings.clone();
+        let owned_rules = rules.to_vec();
         let text = tauri::async_runtime::spawn_blocking(move || {
-            crate::local_asr::transcribe_bytes(&bytes, &local)
+            crate::local_asr::transcribe_bytes(&bytes, &local, &owned_rules)
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -296,8 +297,8 @@ async fn transcribe_inner(
     apply: bool,
 ) -> Result<String, String> {
     if settings.transcription_engine == "local" && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
-        let (path, local) = (path.to_owned(), settings.clone());
-        let text = tauri::async_runtime::spawn_blocking(move || crate::local_asr::transcribe(&path, &local))
+        let (path, local, owned_rules) = (path.to_owned(), settings.clone(), rules.to_vec());
+        let text = tauri::async_runtime::spawn_blocking(move || crate::local_asr::transcribe(&path, &local, &owned_rules))
             .await
             .map_err(|e| e.to_string())??;
         crate::trace::mark("modelo local");

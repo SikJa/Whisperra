@@ -496,6 +496,11 @@ pub(crate) fn share_files(app: &tauri::AppHandle, files: &[String]) -> Result<Ve
         .join("Whispera").join("Compartir");
     share_files_at(&root, files)
 }
+fn touch_export(target: &Path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(target) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
 fn share_files_at(root: &Path, files: &[String]) -> Result<Vec<String>, String> {
     use std::hash::{Hash, Hasher};
     static EXPORT_GATE: Mutex<()> = Mutex::new(());
@@ -521,6 +526,11 @@ fn share_files_at(root: &Path, files: &[String]) -> Result<Vec<String>, String> 
             })();
             if result.is_err() { let _ = fs::remove_file(&pending); }
             result?;
+        } else {
+            // Reusing an export must restart its retention window: `fs::copy`
+            // keeps the source's old modification time, and the Compartir
+            // sweep would otherwise delete a package that was just shared.
+            touch_export(&target);
         }
         Ok(target.to_string_lossy().into_owned())
     }).collect()
@@ -742,6 +752,12 @@ mod tests {
             assert!(Path::new(export).starts_with(&shared));
             assert_eq!(fs::read(original).unwrap(), fs::read(export).unwrap());
         }
+        // Re-sharing an existing export refreshes its retention timestamp.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
+        fs::OpenOptions::new().write(true).open(&exports[0]).unwrap().set_modified(old).unwrap();
+        share_files_at(&shared, &originals).unwrap();
+        let touched = fs::metadata(&exports[0]).unwrap().modified().unwrap();
+        assert!(touched > old + std::time::Duration::from_secs(9 * 24 * 3600));
         fs::write(&text, b"updated transcript fixture").unwrap();
         let changed = share_files_at(&shared, &originals).unwrap();
         assert_eq!(changed[0], exports[0]);

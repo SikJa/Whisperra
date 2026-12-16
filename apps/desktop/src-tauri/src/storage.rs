@@ -60,6 +60,9 @@ pub struct Settings {
     /// "groq" (cloud) or "local" (on-device model).
     pub transcription_engine: String,
     pub local_model: String,
+    /// Optional custom directory for local speech models; empty uses `<profile>/models`.
+    #[serde(default)]
+    pub models_dir: String,
 }
 const BUNDLED_WALLPAPER: &str = "bundled";
 
@@ -99,6 +102,7 @@ impl Default for Settings {
             microphone: String::new(),
             transcription_engine: "groq".into(),
             local_model: "parakeet-v3".into(),
+            models_dir: String::new(),
         }
     }
 }
@@ -141,9 +145,10 @@ impl Settings {
         if !["whisper-large-v3-turbo", "whisper-large-v3"].contains(&self.model.as_str()) {
             return Err("Modelo no admitido".into());
         }
-        if !["groq", "local"].contains(&self.transcription_engine.as_str()) || crate::local_asr::spec(&self.local_model).is_none() {
+        if !["groq", "local"].contains(&self.transcription_engine.as_str()) || !crate::local_asr::is_known_model(&self.local_model) {
             return Err("Motor de transcripción no admitido".into());
         }
+        crate::local_models_custom::validate_models_dir_setting(&self.models_dir)?;
         if !["es", "en", "pt", "auto"].contains(&self.language.as_str()) {
             return Err("Idioma no admitido".into());
         }

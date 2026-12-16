@@ -1,21 +1,25 @@
-//! On-device transcription through transcribe.cpp: Vulkan on Windows, Metal on macOS,
-//! CPU as the fallback. Models are downloaded on demand into the profile folder,
-//! pinned to a revision and verified by size and SHA-256 before use.
-use crate::storage::Settings;
+//! On-device transcription through transcribe.cpp 0.6.0: Vulkan on Windows, Metal on macOS,
+//! CPU as the fallback. Supports the curated GGUF catalog (pinned by revision and SHA-256),
+//! user-imported `.gguf`/`.bin` models, read-only Hugging Face Hub cache discovery, and a
+//! configurable models directory.
+use crate::{
+    local_models_custom::{self, CustomModelEntry, HfFoundModel},
+    storage::{Rule, Settings},
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
-        Arc, Mutex, Once, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Once, OnceLock, RwLock,
     },
     time::{Duration, Instant},
 };
 use transcribe_cpp::{
-    Backend, Device, DeviceType, Model, ModelOptions, RunExtension, RunOptions, Session,
+    Backend, Device, DeviceType, Feature, Model, ModelOptions, RunExtension, RunOptions, Session,
     SessionOptions, TimestampKind, VadOptions, VadSession, VadSessionOptions, WhisperRunOptions,
 };
 
@@ -23,42 +27,290 @@ pub struct Spec {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
+    pub architecture: &'static str,
     file: &'static str,
     repository: &'static str,
     revision: &'static str,
     pub bytes: u64,
     sha256: &'static str,
-    /// Whisper takes a language hint; Parakeet detects it from the audio.
+    /// Model accepts a language hint (Whisper, Cohere, Qwen3-ASR, Nemotron, Parakeet Unified EN).
     language_hint: bool,
+    /// Model uses locale codes like `es-ES` instead of bare ISO codes.
+    locale_hint: bool,
+    /// Model advertises vocabulary / prompt support.
+    supports_vocabulary: bool,
+    /// Model advertises streaming decoding support.
+    supports_streaming: bool,
+    pub languages: &'static [&'static str],
 }
+
+const PARAKEET_V3_LANGS: &[&str] = &[
+    "es", "en", "pt", "fr", "de", "it", "nl", "pl", "ru", "uk", "ro", "cs", "sk", "bg", "hr",
+    "da", "et", "fi", "el", "hu", "lv", "lt", "mt", "sl", "sv",
+];
+const COHERE_LANGS: &[&str] = &[
+    "es", "en", "pt", "fr", "de", "it", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko",
+];
+const QWEN_LANGS: &[&str] = &[
+    "es", "en", "pt", "zh", "yue", "ar", "de", "fr", "id", "it", "ko", "ru", "th", "vi", "ja",
+    "tr", "hi", "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el", "ro", "hu", "mk",
+];
+const NEMOTRON_LANGS: &[&str] = &[
+    "es", "en", "pt", "fr", "de", "it", "nl", "tr", "ru", "uk", "pl", "cs", "sk", "bg", "hr",
+    "ro", "hu", "sv", "da", "fi", "et", "ar", "hi", "ja", "ko", "zh", "vi",
+];
+const GRANITE_LANGS: &[&str] = &["es", "en", "pt", "fr", "de", "it", "ja"];
 
 pub const MODELS: &[Spec] = &[
     Spec {
         id: "parakeet-v3",
         name: "Parakeet v3",
-        description: "El más rápido (≈0,3 s). Detecta el idioma solo: en frases muy cortas puede confundirse.",
+        description: "El más rápido (≈0,3 s). 25 idiomas con autodetección; en frases muy cortas puede confundir idioma.",
+        architecture: "parakeet",
         file: "parakeet-tdt-0.6b-v3-Q8_0.gguf",
         repository: "handy-computer/parakeet-tdt-0.6b-v3-gguf",
         revision: "85ac09ea12fc4b1112fa76810059364bc6adc9de",
         bytes: 739_508_576,
         sha256: "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7",
         language_hint: false,
+        locale_hint: false,
+        supports_vocabulary: false,
+        supports_streaming: false,
+        languages: PARAKEET_V3_LANGS,
     },
     Spec {
         id: "whisper-turbo",
         name: "Whisper large-v3-turbo",
-        description: "Fija el idioma (español): mejor en frases cortas. Tarda ≈1 s.",
+        description: "Multilingüe, fija el idioma (español) y usa tu diccionario en el prompt. Tarda ≈1 s.",
+        architecture: "whisper",
         file: "whisper-large-v3-turbo-Q8_0.gguf",
         repository: "handy-computer/whisper-large-v3-turbo-gguf",
         revision: "d222c9f621c1128299248f2ded4d8a1820519780",
         bytes: 886_381_824,
         sha256: "d5e65f2b0828802ae2c231673d31982cebe3a778c95d9494a9f3efee6bd17448",
         language_hint: true,
+        locale_hint: false,
+        supports_vocabulary: true,
+        supports_streaming: false,
+        languages: &["*"],
+    },
+    Spec {
+        id: "cohere-2-nano",
+        name: "Cohere Transcribe 2 Nano",
+        description: "Muy liviano (528 MB) y veloz en 14 idiomas incluido español, con autodetección.",
+        architecture: "cohere_v2",
+        file: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        repository: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+        revision: "e964315c3683c5c767418452ccce0819f455ac11",
+        bytes: 527_797_280,
+        sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+        language_hint: true,
+        locale_hint: false,
+        supports_vocabulary: false,
+        supports_streaming: false,
+        languages: COHERE_LANGS,
+    },
+    Spec {
+        id: "cohere-2",
+        name: "Cohere Transcribe 2",
+        description: "Máxima precisión en 14 idiomas incluido español, con autodetección (requiere más VRAM).",
+        architecture: "cohere_v2",
+        file: "cohere-transcribe-2.0-Q8_0.gguf",
+        repository: "handy-computer/cohere-transcribe-2.0-gguf",
+        revision: "c5ee570b152bafdede71a08da15a10526d889209",
+        bytes: 2_352_361_856,
+        sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+        language_hint: true,
+        locale_hint: false,
+        supports_vocabulary: false,
+        supports_streaming: false,
+        languages: COHERE_LANGS,
+    },
+    Spec {
+        id: "qwen3-asr-0.6b",
+        name: "Qwen3-ASR 0.6B",
+        description: "30 idiomas incluido español; lee tu vocabulario del diccionario al transcribir.",
+        architecture: "qwen3_asr",
+        file: "Qwen3-ASR-0.6B-Q8_0.gguf",
+        repository: "handy-computer/Qwen3-ASR-0.6B-gguf",
+        revision: "e4e16599b900eb0cb36e524514756bb92eb092b7",
+        bytes: 850_423_456,
+        sha256: "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
+        language_hint: true,
+        locale_hint: false,
+        supports_vocabulary: true,
+        supports_streaming: false,
+        languages: QWEN_LANGS,
+    },
+    Spec {
+        id: "qwen3-asr-1.7b",
+        name: "Qwen3-ASR 1.7B",
+        description: "Versión grande de Qwen3-ASR (30 idiomas) con mayor precisión y soporte de vocabulario.",
+        architecture: "qwen3_asr",
+        file: "Qwen3-ASR-1.7B-Q8_0.gguf",
+        repository: "handy-computer/Qwen3-ASR-1.7B-gguf",
+        revision: "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
+        bytes: 2_185_030_624,
+        sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
+        language_hint: true,
+        locale_hint: false,
+        supports_vocabulary: true,
+        supports_streaming: false,
+        languages: QWEN_LANGS,
+    },
+    Spec {
+        id: "nemotron-3.5-asr",
+        name: "Nemotron 3.5 ASR",
+        description: "NVIDIA FastConformer (27 idiomas incluido español) con hint de idioma y streaming.",
+        architecture: "parakeet",
+        file: "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+        repository: "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf",
+        revision: "53ce288f69326b415aeef030cfcb02a08a8096dd",
+        bytes: 751_094_240,
+        sha256: "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c",
+        language_hint: true,
+        locale_hint: true,
+        supports_vocabulary: false,
+        supports_streaming: true,
+        languages: NEMOTRON_LANGS,
+    },
+    Spec {
+        id: "granite-speech-5",
+        name: "Granite Speech 5.0",
+        description: "Modelo liviano de IBM (506 MB) en 7 idiomas incluido español, con puntuación nativa.",
+        architecture: "granite_speech5_ctc",
+        file: "granite-speech-5.0-470m-turboctc-multilingual-Q8_0.gguf",
+        repository: "17slever17/granite-speech-5.0-470m-turboctc-multilingual-GGUF",
+        revision: "62f64d9d5ad35989b06caf199cafe7155944a22b",
+        bytes: 505_663_136,
+        sha256: "f3efdc05b85b3a764bb5bb7022e69f61cafcecc11605c881c6396a6ed07ec91b",
+        language_hint: false,
+        locale_hint: false,
+        supports_vocabulary: false,
+        supports_streaming: false,
+        languages: GRANITE_LANGS,
+    },
+    Spec {
+        id: "parakeet-unified-en",
+        name: "Parakeet Unified English",
+        description: "Solo inglés, el más rápido con soporte de streaming en GPU.",
+        architecture: "parakeet",
+        file: "parakeet-unified-en-0.6b-Q8_0.gguf",
+        repository: "handy-computer/parakeet-unified-en-0.6b-gguf",
+        revision: "7e948f21b7bdbac698d3318db9d350f1096f3b6c",
+        bytes: 731_357_568,
+        sha256: "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
+        language_hint: true,
+        locale_hint: false,
+        supports_vocabulary: false,
+        supports_streaming: true,
+        languages: &["en"],
     },
 ];
 
 pub fn spec(id: &str) -> Option<&'static Spec> {
     MODELS.iter().find(|m| m.id == id)
+}
+
+pub fn match_catalog_file(file_name: &str, bytes: u64) -> Option<String> {
+    MODELS
+        .iter()
+        .find(|m| m.file.eq_ignore_ascii_case(file_name) && m.bytes == bytes)
+        .map(|m| m.id.to_owned())
+}
+
+pub fn is_known_model(id: &str) -> bool {
+    spec(id).is_some() || local_models_custom::is_custom_id(id)
+}
+
+#[derive(Clone)]
+struct ResolvedModel {
+    id: String,
+    architecture: String,
+    path: PathBuf,
+    language_hint: bool,
+    locale_hint: bool,
+}
+
+/// Picks the language hint to send, or `None` for the model default /
+/// autodetection. transcribe.cpp rejects the whole run with
+/// "unsupported language" when the hint is not one the model advertises
+/// (e.g. `es` on an English-only model), so an unsupported choice must
+/// never reach it. Bare ISO codes are preferred: they are always accepted
+/// when advertised, while region forms (`es-ES`) are only accepted when
+/// they alias the same trained prompt slot.
+fn language_for(
+    requested: &str,
+    accepts_hint: bool,
+    locale_hint: bool,
+    advertised: &[String],
+) -> Option<String> {
+    let requested = requested.trim();
+    if !accepts_hint || requested.is_empty() || requested == "auto" {
+        return None;
+    }
+    let listed = |code: &str| advertised.iter().any(|l| l.eq_ignore_ascii_case(code));
+    let open = advertised.is_empty() || listed("*");
+    if open || listed(requested) {
+        return Some(requested.to_owned());
+    }
+    let locale = nemotron_locale(requested);
+    if locale_hint && listed(&locale) {
+        return Some(locale);
+    }
+    None
+}
+
+/// Splits `len` samples into near-equal windows of at most `max` samples, so
+/// a take just over the window does not end in a tiny tail chunk (which
+/// models tend to fill with invented words).
+fn chunk_ranges(len: usize, max: usize) -> Vec<std::ops::Range<usize>> {
+    if len == 0 {
+        return Vec::new();
+    }
+    if max == 0 || len <= max {
+        return vec![0..len];
+    }
+    let count = len.div_ceil(max);
+    let size = len.div_ceil(count);
+    (0..count)
+        .map(|i| (i * size)..((i + 1) * size).min(len))
+        .filter(|r| !r.is_empty())
+        .collect()
+}
+
+fn nemotron_locale(code: &str) -> String {
+    match code {
+        "en" => "en-US",
+        "es" => "es-ES",
+        "pt" => "pt-BR",
+        "fr" => "fr-FR",
+        "de" => "de-DE",
+        "it" => "it-IT",
+        "nl" => "nl-NL",
+        "tr" => "tr-TR",
+        "ru" => "ru-RU",
+        "uk" => "uk-UA",
+        "pl" => "pl-PL",
+        "cs" => "cs-CZ",
+        "sk" => "sk-SK",
+        "bg" => "bg-BG",
+        "hr" => "hr-HR",
+        "ro" => "ro-RO",
+        "hu" => "hu-HU",
+        "sv" => "sv-SE",
+        "da" => "da-DK",
+        "fi" => "fi-FI",
+        "et" => "et-EE",
+        "ar" => "ar-AR",
+        "hi" => "hi-IN",
+        "ja" => "ja-JP",
+        "ko" => "ko-KR",
+        "zh" => "zh-CN",
+        "vi" => "vi-VN",
+        other => other,
+    }
+    .to_owned()
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -75,11 +327,19 @@ pub struct Install {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelStatus {
-    id: &'static str,
-    name: &'static str,
-    description: &'static str,
+    id: String,
+    name: String,
+    description: String,
     bytes: u64,
     installed: bool,
+    architecture: String,
+    /// `"catalog"`, `"import"` or `"huggingface"`.
+    source: String,
+    languages: Vec<String>,
+    supports_vocabulary: bool,
+    supports_streaming: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -92,10 +352,23 @@ pub struct Status {
     loaded: String,
     /// Why the selected model could not be loaded, if it failed.
     error: String,
+    /// Active directory where downloaded/imported models are stored.
+    models_dir: String,
+    /// The configured `models_dir` setting currently applied ("" = default).
+    custom_models_dir: String,
+    /// A model load is in progress right now.
+    loading: bool,
 }
 
 struct LoadedModel {
     id: String,
+    /// File the model was loaded from; a `models_dir` change can resolve the same id elsewhere.
+    path: PathBuf,
+    /// Languages the loaded model advertises (empty = unknown).
+    languages: Vec<String>,
+    architecture: String,
+    supports_vocabulary: bool,
+    supports_context_prompt: bool,
     // Drop the session before the model handle.
     session: Session,
     _model: Model,
@@ -103,15 +376,30 @@ struct LoadedModel {
     max_audio_ms: i64,
 }
 
-static INSTALL: Mutex<Install> = Mutex::new(Install { phase: String::new(), model: String::new(), downloaded: 0, total: 0, error: String::new() });
+static INSTALL: Mutex<Install> = Mutex::new(Install {
+    phase: String::new(),
+    model: String::new(),
+    downloaded: 0,
+    total: 0,
+    error: String::new(),
+});
 static CANCEL: AtomicBool = AtomicBool::new(false);
 static LOADED: Mutex<Option<LoadedModel>> = Mutex::new(None);
+/// `(id, device)` of the loaded model, readable while a dictation holds `LOADED`.
+static LOADED_INFO: Mutex<Option<(String, String)>> = Mutex::new(None);
+static LOADING: AtomicBool = AtomicBool::new(false);
 static LAST_USED: Mutex<Option<Instant>> = Mutex::new(None);
 static DETECTOR_LAST_USED: Mutex<Option<Instant>> = Mutex::new(None);
 static LOAD_ERROR: Mutex<String> = Mutex::new(String::new());
-static WARMED_MASK: AtomicU32 = AtomicU32::new(0);
+static WARMED_MODELS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static CUSTOM_MODELS_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 const IDLE_UNLOAD: Duration = Duration::from_secs(600);
 const DETECTOR_IDLE_UNLOAD: Duration = Duration::from_secs(120);
+const COHERE_MAX_CHUNK_MS: i64 = 35_000;
+
+fn warmed_models() -> &'static Mutex<HashSet<String>> {
+    WARMED_MODELS.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 fn touch_last_used() {
     if let Ok(mut last) = LAST_USED.lock() {
@@ -125,7 +413,7 @@ fn touch_detector_used() {
     }
 }
 
-/// Releases the ~740-886 MB model after 10 minutes without local dictations and
+/// Releases the loaded model after 10 minutes without local dictations and
 /// the Silero VAD session after 2 minutes without speech checks.
 /// The next shortcut press reloads them off the critical path or lazily.
 fn ensure_idle_reaper() {
@@ -144,6 +432,7 @@ fn ensure_idle_reaper() {
                     if let Ok(mut current) = LOADED.try_lock() {
                         if current.is_some() {
                             *current = None;
+                            publish_loaded(&current);
                         }
                     }
                 }
@@ -171,34 +460,229 @@ fn loaded() -> std::sync::MutexGuard<'static, Option<LoadedModel>> {
     LOADED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn models_dir() -> Result<PathBuf, String> {
+fn publish_loaded(current: &Option<LoadedModel>) {
+    let info = current.as_ref().map(|m| (m.id.clone(), m.device.clone()));
+    *LOADED_INFO.lock().unwrap_or_else(|e| e.into_inner()) = info;
+}
+
+pub fn install_busy() -> bool {
+    matches!(install_state().phase.as_str(), "downloading" | "verifying")
+}
+
+/// Applies the `models_dir` setting. When it changes, a loaded model whose
+/// file no longer resolves to the same path is released (VRAM/RAM and the
+/// file handle on the old folder), instead of lingering for 10 minutes.
+pub fn set_custom_models_dir(dir: &str) {
+    let trimmed = dir.trim();
+    let next = (!trimmed.is_empty()).then(|| PathBuf::from(trimmed));
+    let changed = {
+        let mut guard = CUSTOM_MODELS_DIR.write().unwrap_or_else(|e| e.into_inner());
+        let changed = *guard != next;
+        *guard = next;
+        changed
+    };
+    if !changed {
+        return;
+    }
+    // A dictation in progress keeps its model; `prepare` re-checks the path next time.
+    if let Ok(mut current) = LOADED.try_lock() {
+        let stale = current
+            .as_ref()
+            .is_some_and(|m| resolve_installed_model(&m.id).map_or(true, |r| r.path != m.path));
+        if stale {
+            *current = None;
+            publish_loaded(&current);
+        }
+    }
+}
+
+fn configured_models_dir() -> String {
+    CUSTOM_MODELS_DIR
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|p| p.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+fn default_models_dir() -> Result<PathBuf, String> {
     let database = crate::profile::database_path()?;
     Ok(database.parent().ok_or("Perfil invalido")?.join("models"))
 }
 
-fn model_path(spec: &Spec) -> Result<PathBuf, String> {
-    Ok(models_dir()?.join(spec.file))
+pub fn models_dir() -> Result<PathBuf, String> {
+    if let Ok(guard) = CUSTOM_MODELS_DIR.read() {
+        if let Some(custom) = guard.as_ref() {
+            return Ok(custom.clone());
+        }
+    }
+    default_models_dir()
+}
+
+/// Folders whose `custom-models.json` is consulted: the active one first, then
+/// the default profile folder (mirrors the catalog fallback, so switching
+/// `models_dir` does not orphan models imported before the switch).
+fn manifest_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::with_capacity(2);
+    for dir in [models_dir().ok(), default_models_dir().ok()].into_iter().flatten() {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+fn find_custom_entry(id: &str) -> Option<CustomModelEntry> {
+    if !local_models_custom::is_custom_id(id) {
+        return None;
+    }
+    manifest_dirs()
+        .iter()
+        .find_map(|dir| local_models_custom::find_entry(dir, id))
+}
+
+fn all_custom_entries() -> Vec<CustomModelEntry> {
+    let mut seen = HashSet::new();
+    manifest_dirs()
+        .iter()
+        .flat_map(|dir| local_models_custom::load_manifest(dir))
+        .filter(|entry| seen.insert(entry.id.clone()))
+        .collect()
+}
+
+fn existing_spec_path(spec: &Spec) -> Option<PathBuf> {
+    if let Ok(dir) = models_dir() {
+        let candidate = dir.join(spec.file);
+        if std::fs::metadata(&candidate).is_ok_and(|m| m.len() == spec.bytes) {
+            return Some(candidate);
+        }
+    }
+    if let Ok(fallback) = default_models_dir() {
+        let candidate = fallback.join(spec.file);
+        if std::fs::metadata(&candidate).is_ok_and(|m| m.len() == spec.bytes) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 // The download is verified before the rename, so a file at its final path with
 // the pinned size is a complete, checked model.
 pub fn installed(spec: &Spec) -> bool {
-    model_path(spec).ok().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.len() == spec.bytes)
+    existing_spec_path(spec).is_some()
+}
+
+pub fn is_installed(id: &str) -> bool {
+    if let Some(s) = spec(id) {
+        return installed(s);
+    }
+    find_custom_entry(id).is_some_and(|e| local_models_custom::entry_file_ready(&e))
+}
+
+pub fn model_name(id: &str) -> String {
+    if let Some(s) = spec(id) {
+        return s.name.to_owned();
+    }
+    find_custom_entry(id)
+        .map(|e| e.name)
+        .unwrap_or_else(|| id.to_owned())
+}
+
+fn resolve_installed_model(id: &str) -> Result<ResolvedModel, String> {
+    if let Some(s) = spec(id) {
+        let path = existing_spec_path(s).ok_or_else(|| {
+            format!(
+                "Instalá el modelo local {} en Configuración › Transcripción",
+                s.name
+            )
+        })?;
+        return Ok(ResolvedModel {
+            id: s.id.to_owned(),
+            architecture: s.architecture.to_owned(),
+            path,
+            language_hint: s.language_hint,
+            locale_hint: s.locale_hint,
+        });
+    }
+    if local_models_custom::is_custom_id(id) {
+        let entry = find_custom_entry(id)
+            .ok_or("El modelo propio seleccionado ya no está registrado")?;
+        if !local_models_custom::entry_file_ready(&entry) {
+            return Err(format!(
+                "El archivo del modelo propio {} ya no existe o cambió en disco",
+                entry.name
+            ));
+        }
+        return Ok(ResolvedModel {
+            id: entry.id,
+            architecture: entry.architecture,
+            path: PathBuf::from(entry.path),
+            language_hint: entry.supports_language_hint,
+            locale_hint: entry.variant.contains("nemotron"),
+        });
+    }
+    Err("Modelo local desconocido".into())
 }
 
 pub fn status() -> Status {
-    // A load in progress holds the lock for seconds; report "not loaded yet" instead of waiting.
-    let (loaded, device) = match LOADED.try_lock() {
-        Ok(current) => current.as_ref().map(|m| (m.id.clone(), m.device.clone())).unwrap_or_default(),
-        Err(std::sync::TryLockError::Poisoned(current)) => current.into_inner().as_ref().map(|m| (m.id.clone(), m.device.clone())).unwrap_or_default(),
-        Err(std::sync::TryLockError::WouldBlock) => Default::default(),
-    };
+    // Loads and dictations hold `LOADED` for seconds; read the published copy instead.
+    let (loaded, device) = LOADED_INFO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default();
+    let dir = models_dir().ok();
+    let mut models: Vec<ModelStatus> = MODELS
+        .iter()
+        .map(|m| ModelStatus {
+            id: m.id.to_owned(),
+            name: m.name.to_owned(),
+            description: m.description.to_owned(),
+            bytes: m.bytes,
+            installed: installed(m),
+            architecture: m.architecture.to_owned(),
+            source: "catalog".into(),
+            languages: m.languages.iter().map(|s| (*s).to_owned()).collect(),
+            supports_vocabulary: m.supports_vocabulary,
+            supports_streaming: m.supports_streaming,
+            origin: None,
+        })
+        .collect();
+    {
+        for custom in all_custom_entries() {
+            let ready = local_models_custom::entry_file_ready(&custom);
+            let desc = match (&custom.source[..], &custom.origin) {
+                ("huggingface", Some(origin)) => {
+                    format!("Caché Hugging Face ({origin}) · {}", custom.architecture)
+                }
+                (_, Some(origin)) => format!("Importado ({origin}) · {}", custom.architecture),
+                _ => format!("Modelo propio · {}", custom.architecture),
+            };
+            models.push(ModelStatus {
+                id: custom.id,
+                name: custom.name,
+                description: desc,
+                bytes: custom.bytes,
+                installed: ready,
+                architecture: custom.architecture,
+                source: custom.source,
+                languages: custom.languages,
+                supports_vocabulary: custom.supports_vocabulary,
+                supports_streaming: custom.supports_streaming,
+                origin: custom.origin,
+            });
+        }
+    }
     Status {
-        models: MODELS.iter().map(|m| ModelStatus { id: m.id, name: m.name, description: m.description, bytes: m.bytes, installed: installed(m) }).collect(),
+        models,
         install: install_state().clone(),
         device,
         loaded,
         error: LOAD_ERROR.lock().map(|e| e.clone()).unwrap_or_default(),
+        models_dir: dir
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        custom_models_dir: configured_models_dir(),
+        loading: LOADING.load(Ordering::SeqCst),
     }
 }
 
@@ -209,16 +693,32 @@ pub async fn install(id: String) -> Result<(), String> {
         if matches!(state.phase.as_str(), "downloading" | "verifying") {
             return Err("Ya se está descargando un modelo".into());
         }
-        *state = Install { phase: "downloading".into(), model: id.clone(), total: spec.bytes, ..Default::default() };
+        *state = Install {
+            phase: "downloading".into(),
+            model: id.clone(),
+            total: spec.bytes,
+            ..Default::default()
+        };
     }
     CANCEL.store(false, Ordering::SeqCst);
-    let result = download(spec, true).await;
+    let result = match models_dir() {
+        Ok(dir) => download(spec, &dir, true).await,
+        Err(e) => Err(e),
+    };
     let mut state = install_state();
     match &result {
         Ok(()) => *state = Install::default(),
         Err(e) => {
-            state.phase = if CANCEL.load(Ordering::SeqCst) { String::new() } else { "error".into() };
-            state.error = if CANCEL.load(Ordering::SeqCst) { String::new() } else { e.clone() };
+            state.phase = if CANCEL.load(Ordering::SeqCst) {
+                String::new()
+            } else {
+                "error".into()
+            };
+            state.error = if CANCEL.load(Ordering::SeqCst) {
+                String::new()
+            } else {
+                e.clone()
+            };
         }
     }
     result
@@ -229,21 +729,63 @@ pub fn cancel() {
 }
 
 pub fn remove(id: &str) -> Result<(), String> {
+    {
+        let mut current = loaded();
+        if current.as_ref().is_some_and(|m| m.id == id) {
+            *current = None;
+            publish_loaded(&current);
+        }
+    }
+    if local_models_custom::is_custom_id(id) {
+        for dir in manifest_dirs() {
+            if local_models_custom::remove_custom(&dir, id)? {
+                return Ok(());
+            }
+        }
+        return Err("Modelo propio no encontrado".into());
+    }
     let spec = spec(id).ok_or("Modelo local desconocido")?;
-    let mut current = loaded();
-    if current.as_ref().is_some_and(|m| m.id == id) {
-        *current = None;
+    for dir in manifest_dirs() {
+        let path = dir.join(spec.file);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("No se pudo borrar el modelo: {e}")),
+        }
     }
-    drop(current);
-    match std::fs::remove_file(model_path(spec)?) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("No se pudo borrar el modelo: {e}")),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
-async fn download(spec: &Spec, report: bool) -> Result<(), String> {
+pub fn import_custom_model(path: &Path, name: Option<&str>) -> Result<CustomModelEntry, String> {
+    local_models_custom::import_from_disk(&models_dir()?, path, name)
+}
+
+pub fn scan_hf_models() -> Result<Vec<HfFoundModel>, String> {
     let dir = models_dir()?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut found = local_models_custom::scan_hf_cache(&dir);
+    // Models linked while another folder was active are also already imported.
+    let linked: HashSet<PathBuf> = all_custom_entries()
+        .into_iter()
+        .map(|e| {
+            let path = PathBuf::from(e.path);
+            path.canonicalize().unwrap_or(path)
+        })
+        .collect();
+    for item in &mut found {
+        let path = PathBuf::from(&item.path);
+        if linked.contains(&path.canonicalize().unwrap_or(path)) {
+            item.already_imported = true;
+        }
+    }
+    Ok(found)
+}
+
+pub fn import_hf_model(path: &Path, name: Option<&str>) -> Result<CustomModelEntry, String> {
+    local_models_custom::import_from_hf_cache(&models_dir()?, path, name)
+}
+
+async fn download(spec: &Spec, dir: &Path, report: bool) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let target = dir.join(spec.file);
     let partial = dir.join(format!("{}.part", spec.file));
     let client = reqwest::Client::builder()
@@ -252,15 +794,27 @@ async fn download(spec: &Spec, report: bool) -> Result<(), String> {
         .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
-    let url = format!("https://huggingface.co/{}/resolve/{}/{}", spec.repository, spec.revision, spec.file);
-    let mut response = client.get(&url).send().await.map_err(|e| format!("No se pudo conectar con Hugging Face: {e}"))?
-        .error_for_status().map_err(|e| format!("Descarga rechazada: {e}"))?;
+    let url = format!(
+        "https://huggingface.co/{}/resolve/{}/{}",
+        spec.repository, spec.revision, spec.file
+    );
+    let mut response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("No se pudo conectar con Hugging Face: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Descarga rechazada: {e}"))?;
     let mut file = std::fs::File::create(&partial).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut downloaded = 0u64;
     let mut reported = Instant::now();
     let outcome: Result<(), String> = async {
-        while let Some(chunk) = response.chunk().await.map_err(|e| format!("La descarga se cortó: {e}"))? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| format!("La descarga se cortó: {e}"))?
+        {
             if report && CANCEL.load(Ordering::SeqCst) {
                 return Err("Descarga cancelada".into());
             }
@@ -269,7 +823,8 @@ async fn download(spec: &Spec, report: bool) -> Result<(), String> {
                 return Err("El archivo descargado es más grande de lo esperado".into());
             }
             hasher.update(&chunk);
-            file.write_all(&chunk).map_err(|e| format!("No se pudo guardar el modelo: {e}"))?;
+            file.write_all(&chunk)
+                .map_err(|e| format!("No se pudo guardar el modelo: {e}"))?;
             if report && reported.elapsed() > Duration::from_millis(200) {
                 install_state().downloaded = downloaded;
                 reported = Instant::now();
@@ -279,7 +834,11 @@ async fn download(spec: &Spec, report: bool) -> Result<(), String> {
             install_state().phase = "verifying".into();
         }
         file.flush().map_err(|e| e.to_string())?;
-        let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         if downloaded != spec.bytes || digest != spec.sha256 {
             return Err("El modelo descargado no pasó la verificación de integridad".into());
         }
@@ -294,7 +853,7 @@ async fn download(spec: &Spec, report: bool) -> Result<(), String> {
     std::fs::rename(&partial, &target).map_err(|e| e.to_string())
 }
 
-fn ensure_backends_ready() {
+pub(crate) fn ensure_backends_ready() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         transcribe_cpp::disable_logging();
@@ -317,33 +876,81 @@ fn session_threads() -> i32 {
         .unwrap_or(4)
 }
 
-fn warmup_bit(id: &str) -> u32 {
-    MODELS
-        .iter()
-        .position(|m| m.id == id)
-        .map(|i| 1u32 << i)
-        .unwrap_or(0)
-}
-
-fn run_options(spec: &Spec, language: Option<String>) -> RunOptions {
-    if spec.language_hint {
-        RunOptions {
-            language,
-            timestamps: TimestampKind::None,
-            family: Some(RunExtension::Whisper(WhisperRunOptions {
-                temperature: Some(0.0),
-                temperature_inc: Some(0.0),
-                ..Default::default()
-            })),
-            ..Default::default()
-        }
-    } else {
-        RunOptions {
-            language: None,
-            timestamps: TimestampKind::None,
-            ..Default::default()
+/// transcribe.cpp rejects the entire run when a vocabulary/prompt string holds
+/// a NUL byte or a control-token literal (`<|endoftext|>`, `[BLANK]`...), so a
+/// single odd dictionary entry would break every local dictation.
+fn safe_prompting_text(text: &str) -> bool {
+    if text.contains('\0') {
+        return false;
+    }
+    for (open, close) in [('<', '>'), ('[', ']')] {
+        let mut rest = text;
+        while let Some(start) = rest.find(open) {
+            let after = &rest[start + open.len_utf8()..];
+            match after.find(close) {
+                Some(end) if end + 2 <= 48 => return false,
+                _ => rest = after,
+            }
         }
     }
+    true
+}
+
+fn dictionary_vocabulary(rules: &[Rule]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut terms = Vec::new();
+    let mut active: Vec<&Rule> = rules
+        .iter()
+        .filter(|r| r.enabled && !r.target.trim().is_empty() && safe_prompting_text(r.target.trim()))
+        .collect();
+    active.sort_by_key(|r| std::cmp::Reverse(r.source.len()));
+    for r in active {
+        let term = r.target.trim();
+        let key = term.to_lowercase();
+        if seen.insert(key) {
+            terms.push(term.to_owned());
+            if terms.len() >= 64 {
+                break;
+            }
+        }
+    }
+    terms
+}
+
+fn build_run_options(
+    architecture: &str,
+    language: Option<String>,
+    supports_vocabulary: bool,
+    supports_context_prompt: bool,
+    rules: &[Rule],
+) -> RunOptions {
+    let mut opts = RunOptions {
+        language,
+        timestamps: TimestampKind::None,
+        ..Default::default()
+    };
+    if architecture == "whisper" {
+        opts.family = Some(RunExtension::Whisper(WhisperRunOptions {
+            temperature: Some(0.0),
+            temperature_inc: Some(0.0),
+            ..Default::default()
+        }));
+    }
+    if !rules.is_empty() {
+        if supports_vocabulary {
+            opts.vocabulary = dictionary_vocabulary(rules);
+        } else if supports_context_prompt {
+            let safe: Vec<Rule> = rules
+                .iter()
+                .filter(|r| safe_prompting_text(r.target.trim()))
+                .cloned()
+                .collect();
+            if safe.iter().any(|r| r.enabled && !r.target.trim().is_empty()) {
+                opts.prompt = Some(crate::groq::prompt(&safe));
+            }
+        }
+    }
+    opts
 }
 
 fn preferred_gpu_devices() -> Vec<(Backend, Device)> {
@@ -410,15 +1017,25 @@ fn load_best_model(path: &Path) -> Result<Model, String> {
             Err(e) => last_error = Some(e),
         }
     }
-    match Model::load_with(path, &ModelOptions { backend: Backend::Auto, ..Default::default() }) {
+    match Model::load_with(
+        path,
+        &ModelOptions {
+            backend: Backend::Auto,
+            ..Default::default()
+        },
+    ) {
         Ok(model) => Ok(model),
-        Err(auto_err) => {
-            Model::load_with(path, &ModelOptions { backend: Backend::Cpu, ..Default::default() })
-                .map_err(|cpu_err| {
-                    let detail = last_error.unwrap_or(auto_err);
-                    format!("No se pudo cargar el modelo local: {detail} (CPU: {cpu_err})")
-                })
-        }
+        Err(auto_err) => Model::load_with(
+            path,
+            &ModelOptions {
+                backend: Backend::Cpu,
+                ..Default::default()
+            },
+        )
+        .map_err(|cpu_err| {
+            let detail = last_error.unwrap_or(auto_err);
+            format!("No se pudo cargar el modelo local: {detail} (CPU: {cpu_err})")
+        }),
     }
 }
 
@@ -445,19 +1062,41 @@ fn describe_device(model: &Model) -> String {
 /// Loads (or reuses) the selected model and its persistent inference session.
 /// The first GPU run per process compiles shaders; reloads after idle skip warmup.
 pub fn prepare(id: &str) -> Result<(), String> {
-    let spec = spec(id).ok_or("Modelo local desconocido")?;
+    let resolved = resolve_installed_model(id)?;
     let mut current = loaded();
-    if current.as_ref().is_some_and(|m| m.id == id) {
+    if current
+        .as_ref()
+        .is_some_and(|m| m.id == resolved.id && m.path == resolved.path)
+    {
         touch_last_used();
         return Ok(());
     }
-    if !installed(spec) {
-        return Err(format!("Instalá el modelo local {} en Configuración › Transcripción", spec.name));
-    }
     *current = None;
-    let model = load_best_model(&model_path(spec)?)?;
+    publish_loaded(&current);
+    struct Loading;
+    impl Drop for Loading {
+        fn drop(&mut self) {
+            LOADING.store(false, Ordering::SeqCst);
+        }
+    }
+    LOADING.store(true, Ordering::SeqCst);
+    let _loading = Loading;
+    let model = load_best_model(&resolved.path)?;
     let device = describe_device(&model);
-    let max_audio_ms = model.capabilities().map(|c| c.max_audio_ms).unwrap_or(0);
+    let arch = {
+        let reported = model.arch();
+        if reported.is_empty() {
+            resolved.architecture.clone()
+        } else {
+            reported
+        }
+    };
+    let supports_vocabulary = model.supports(Feature::Vocabulary);
+    let supports_context_prompt = model.supports(Feature::ContextPrompt);
+    let (max_audio_ms, languages) = model
+        .capabilities()
+        .map(|c| (c.max_audio_ms, c.languages))
+        .unwrap_or_default();
     let mut session = model
         .session_with(&SessionOptions {
             n_threads: session_threads(),
@@ -465,23 +1104,36 @@ pub fn prepare(id: &str) -> Result<(), String> {
         })
         .map_err(|e| format!("No se pudo iniciar la sesión local: {e}"))?;
     // Compile GPU pipelines once per process per model, with minimal non-fallback options.
-    let bit = warmup_bit(spec.id);
     let is_gpu = model
         .device()
         .map(|d| matches!(d.device_type, DeviceType::Gpu | DeviceType::Igpu))
         .unwrap_or_else(|_| !model.backend().eq_ignore_ascii_case("cpu"));
-    if is_gpu && bit != 0 && (WARMED_MASK.load(Ordering::Relaxed) & bit) == 0 {
-        let warmup_opts = run_options(spec, spec.language_hint.then(|| "en".to_owned()));
+    let needs_warmup = is_gpu
+        && warmed_models()
+            .lock()
+            .map(|set| !set.contains(&resolved.id))
+            .unwrap_or(false);
+    if needs_warmup {
+        let warmup_lang = language_for("en", resolved.language_hint, resolved.locale_hint, &languages);
+        let warmup_opts = build_run_options(&arch, warmup_lang, false, false, &[]);
         let _ = session.run(&vec![0.0; 16_000], &warmup_opts);
-        WARMED_MASK.fetch_or(bit, Ordering::Relaxed);
+        if let Ok(mut set) = warmed_models().lock() {
+            set.insert(resolved.id.clone());
+        }
     }
     *current = Some(LoadedModel {
-        id: id.to_owned(),
+        id: resolved.id,
+        path: resolved.path,
+        languages,
+        architecture: arch,
+        supports_vocabulary,
+        supports_context_prompt,
         session,
         _model: model,
         device,
         max_audio_ms,
     });
+    publish_loaded(&current);
     touch_last_used();
     ensure_idle_reaper();
     Ok(())
@@ -528,12 +1180,17 @@ const SPEECH_DETECTOR: Spec = Spec {
     id: "silero-vad",
     name: "Detector de voz",
     description: "",
+    architecture: "silero_vad",
     file: "silero-vad-v6.2-F32.gguf",
     repository: "handy-computer/silero-vad-v6.2-gguf",
     revision: "a9b2d61c20ae4ddf3644edb34969e8185a485448",
     bytes: 1_241_056,
     sha256: "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
     language_hint: false,
+    locale_hint: false,
+    supports_vocabulary: false,
+    supports_streaming: false,
+    languages: &[],
 };
 static DETECTOR: Mutex<Option<VadSession>> = Mutex::new(None);
 
@@ -541,14 +1198,21 @@ static DETECTOR: Mutex<Option<VadSession>> = Mutex::new(None);
 /// loading it into RAM or probing Vulkan at startup; it loads lazily on first dictation.
 pub async fn prepare_speech_detector() {
     static DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let Ok(_download) = DOWNLOAD.try_lock() else { return; };
+    let Ok(_download) = DOWNLOAD.try_lock() else {
+        return;
+    };
     // Retry transient network errors, then stop waking up in the background.
     for delay in [5, 30, 120] {
         if installed(&SPEECH_DETECTOR) {
             return;
         }
         tokio::time::sleep(Duration::from_secs(delay)).await;
-        if installed(&SPEECH_DETECTOR) || download(&SPEECH_DETECTOR, false).await.is_ok() {
+        // The detector is app-internal: keep it in the profile folder so a
+        // `models_dir` change never leaves dictation without voice detection.
+        let Ok(dir) = default_models_dir() else {
+            return;
+        };
+        if installed(&SPEECH_DETECTOR) || download(&SPEECH_DETECTOR, &dir, false).await.is_ok() {
             return;
         }
     }
@@ -563,20 +1227,32 @@ pub(crate) fn speech_detector_ready() -> bool {
 fn speech_in(pcm: &[f32]) -> Option<bool> {
     let mut detector = DETECTOR.lock().unwrap_or_else(|e| e.into_inner());
     if detector.is_none() {
-        if !installed(&SPEECH_DETECTOR) {
-            return None;
-        }
+        let path = existing_spec_path(&SPEECH_DETECTOR)?;
         ensure_backends_ready();
-        let path = model_path(&SPEECH_DETECTOR).ok()?;
-        let model = Model::load_with(path, &ModelOptions { backend: Backend::Cpu, ..Default::default() }).ok()?;
+        let model = Model::load_with(
+            path,
+            &ModelOptions {
+                backend: Backend::Cpu,
+                ..Default::default()
+            },
+        )
+        .ok()?;
         *detector = Some(model.vad_session_with(&VadSessionOptions { n_threads: 2 }).ok()?);
         ensure_idle_reaper();
     }
     touch_detector_used();
     // Hex's tuning: 0.4 still hears a whisper at -43 dBFS; 160 ms keeps a short
     // "Ok" and rejects clicks, keys and bumps.
-    let options = VadOptions { threshold: 0.4, min_speech_ms: 160, ..Default::default() };
-    let result = detector.as_mut()?.run(pcm, &options).ok().map(|result| !result.segments.is_empty());
+    let options = VadOptions {
+        threshold: 0.4,
+        min_speech_ms: 160,
+        ..Default::default()
+    };
+    let result = detector
+        .as_mut()?
+        .run(pcm, &options)
+        .ok()
+        .map(|result| !result.segments.is_empty());
     touch_detector_used();
     result
 }
@@ -596,13 +1272,17 @@ pub fn contains_speech(wav: &[u8]) -> Option<bool> {
     speech_in(&pcm_16k(wav).ok()?)
 }
 
-pub fn transcribe(path: &Path, settings: &Settings) -> Result<String, String> {
+pub fn transcribe(path: &Path, settings: &Settings, rules: &[Rule]) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    transcribe_bytes(&bytes, settings)
+    transcribe_bytes(&bytes, settings, rules)
 }
 
-pub fn transcribe_bytes(bytes: &[u8], settings: &Settings) -> Result<String, String> {
-    let spec = spec(&settings.local_model).ok_or("Modelo local desconocido")?;
+pub fn transcribe_bytes(
+    bytes: &[u8],
+    settings: &Settings,
+    rules: &[Rule],
+) -> Result<String, String> {
+    let resolved = resolve_installed_model(&settings.local_model)?;
     let mut pcm = pcm_16k(bytes)?;
     if pcm.len() < 1_600 {
         return Ok(String::new());
@@ -613,7 +1293,7 @@ pub fn transcribe_bytes(bytes: &[u8], settings: &Settings) -> Result<String, Str
     }
     // Parakeet drops the last word of a take ending right at release and garbles
     // very short takes without surrounding silence. Whisper already zero-pads to 30 s.
-    if !spec.language_hint {
+    if resolved.architecture == "parakeet" {
         let pad = 8_000usize.max(24_000usize.saturating_sub(pcm.len()) / 2);
         let mut padded = Vec::with_capacity(pcm.len() + pad * 2);
         padded.resize(pad, 0.0);
@@ -621,20 +1301,51 @@ pub fn transcribe_bytes(bytes: &[u8], settings: &Settings) -> Result<String, Str
         padded.resize(padded.len() + pad, 0.0);
         pcm = padded;
     }
-    prepare(spec.id)?;
+    prepare(&resolved.id)?;
     let mut current = loaded();
     let entry = current.as_mut().ok_or("El modelo local no está cargado")?;
-    let language = (spec.language_hint && settings.language != "auto").then(|| settings.language.clone());
-    let options = run_options(spec, language);
-    let limit = entry.max_audio_ms;
-    // Models with a window (Whisper: 30 s) get consecutive chunks; Parakeet takes it whole.
-    let chunk = if limit > 0 { (limit as usize * 16).max(16_000) } else { pcm.len() };
+    let language = language_for(
+        &settings.language,
+        resolved.language_hint,
+        resolved.locale_hint,
+        &entry.languages,
+    );
+    let options = build_run_options(
+        &entry.architecture,
+        language,
+        entry.supports_vocabulary,
+        entry.supports_context_prompt,
+        rules,
+    );
+    let mut limit = entry.max_audio_ms;
+    if matches!(entry.architecture.as_str(), "cohere_v2" | "cohere_asr")
+        && (limit <= 0 || limit > COHERE_MAX_CHUNK_MS)
+    {
+        limit = COHERE_MAX_CHUNK_MS;
+    }
+    // Models with a window (Whisper: 30 s, Cohere: 35 s) get consecutive chunks; Parakeet takes it whole.
+    let chunk = if limit > 0 {
+        (limit as usize * 16).max(16_000)
+    } else {
+        pcm.len()
+    };
     let mut texts = vec![];
-    for part in pcm.chunks(chunk) {
-        let result = entry
-            .session
-            .run(part, &options)
-            .map_err(|e| format!("Falló la transcripción local: {e}"))?;
+    for range in chunk_ranges(pcm.len(), chunk) {
+        let part = &pcm[range];
+        let result = match entry.session.run(part, &options) {
+            Ok(result) => Ok(result),
+            // A dictionary term the model refuses must not cost the dictation.
+            Err(_) if !options.vocabulary.is_empty() || options.prompt.is_some() => {
+                let plain = RunOptions {
+                    vocabulary: Vec::new(),
+                    prompt: None,
+                    ..options.clone()
+                };
+                entry.session.run(part, &plain)
+            }
+            Err(e) => Err(e),
+        }
+        .map_err(|e| format!("Falló la transcripción local: {e}"))?;
         let text = result.text.trim();
         if !text.is_empty() {
             texts.push(text.to_owned());
@@ -1196,10 +1907,126 @@ mod tests {
 
     #[test]
     fn catalog_ids_are_unique_and_pinned() {
+        assert!(MODELS.len() >= 9);
         for model in MODELS {
             assert_eq!(MODELS.iter().filter(|m| m.id == model.id).count(), 1);
             assert_eq!(model.sha256.len(), 64);
             assert_eq!(model.revision.len(), 40);
+            assert!(model.bytes > 0);
+            assert!(!model.architecture.is_empty());
+            assert!(!model.languages.is_empty());
         }
+    }
+
+    #[test]
+    fn dictionary_vocabulary_deduplicates_and_keeps_active_rules() {
+        let rules = vec![
+            Rule { id: "1".into(), source: "wispara".into(), target: "Whispera".into(), enabled: true },
+            Rule { id: "2".into(), source: "wispera".into(), target: "whispera".into(), enabled: true },
+            Rule { id: "3".into(), source: "off".into(), target: "Ignorado".into(), enabled: false },
+            Rule { id: "4".into(), source: "grok".into(), target: "Groq".into(), enabled: true },
+        ];
+        let vocab = dictionary_vocabulary(&rules);
+        assert_eq!(vocab, vec!["Whispera".to_owned(), "Groq".to_owned()]);
+    }
+
+    #[test]
+    fn build_run_options_uses_vocabulary_or_prompt_and_whisper_extension() {
+        let rules = vec![Rule {
+            id: "1".into(),
+            source: "sika".into(),
+            target: "Syka".into(),
+            enabled: true,
+        }];
+        let whisper_vocab = build_run_options("whisper", Some("es".into()), true, true, &rules);
+        assert_eq!(whisper_vocab.language.as_deref(), Some("es"));
+        assert_eq!(whisper_vocab.vocabulary, vec!["Syka".to_owned()]);
+        assert!(whisper_vocab.prompt.is_none());
+        assert!(matches!(whisper_vocab.family, Some(RunExtension::Whisper(_))));
+
+        let ctx_only = build_run_options("qwen3_asr", Some("es".into()), false, true, &rules);
+        assert!(ctx_only.vocabulary.is_empty());
+        assert!(ctx_only.prompt.as_deref().is_some_and(|p| p.contains("Syka")));
+        assert!(ctx_only.family.is_none());
+    }
+
+    #[test]
+    fn language_hint_never_sends_a_language_the_model_does_not_advertise() {
+        let en_only = vec!["en".to_owned()];
+        // Parakeet Unified EN with the default Spanish setting: no hint, not a failed run.
+        assert_eq!(language_for("es", true, false, &en_only), None);
+        assert_eq!(language_for("en", true, false, &en_only).as_deref(), Some("en"));
+        assert_eq!(language_for("auto", true, false, &en_only), None);
+        // Models that take no hint (Parakeet v3, Granite) never get one.
+        assert_eq!(language_for("es", false, false, &["es".to_owned()]), None);
+        // Nemotron advertises bare codes: send the bare code, not a guessed region form.
+        let nemotron: Vec<String> = NEMOTRON_LANGS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(language_for("es", true, true, &nemotron).as_deref(), Some("es"));
+        // A model advertising only region forms still gets the mapped locale.
+        assert_eq!(language_for("es", true, true, &["es-ES".to_owned()]).as_deref(), Some("es-ES"));
+        assert_eq!(language_for("es", true, false, &["es-ES".to_owned()]), None);
+        // Unknown language lists (older GGUFs) and "*" leave the gate inert.
+        assert_eq!(language_for("pt", true, false, &[]).as_deref(), Some("pt"));
+        assert_eq!(language_for("pt", true, false, &["*".to_owned()]).as_deref(), Some("pt"));
+    }
+
+    #[test]
+    fn catalog_language_lists_cover_hints_used_by_settings() {
+        for model in MODELS.iter().filter(|m| m.language_hint) {
+            let langs: Vec<String> = model.languages.iter().map(|s| (*s).to_owned()).collect();
+            for code in ["es", "en", "pt", "auto"] {
+                if let Some(hint) = language_for(code, true, model.locale_hint, &langs) {
+                    assert!(
+                        langs.iter().any(|l| l == &hint || l == "*"),
+                        "{} would send unsupported hint {hint}",
+                        model.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chunk_ranges_split_evenly_without_tiny_tails() {
+        assert!(chunk_ranges(0, 480_000).is_empty());
+        assert_eq!(chunk_ranges(100, 0), vec![0..100]);
+        assert_eq!(chunk_ranges(480_000, 480_000), vec![0..480_000]);
+        // 30.05 s at a 30 s window: two ~15 s halves, not 30 s + 50 ms.
+        let ranges = chunk_ranges(480_800, 480_000);
+        assert_eq!(ranges.len(), 2);
+        assert!(ranges.iter().all(|r| r.len() >= 240_000 && r.len() <= 480_000));
+        for (len, max) in [(1_000_001usize, 560_000usize), (16_001, 16_000), (5, 2)] {
+            let ranges = chunk_ranges(len, max);
+            assert_eq!(ranges.first().unwrap().start, 0);
+            assert_eq!(ranges.last().unwrap().end, len);
+            assert!(ranges.windows(2).all(|w| w[0].end == w[1].start));
+            assert!(ranges.iter().all(|r| !r.is_empty() && r.len() <= max));
+        }
+    }
+
+    #[test]
+    fn prompting_text_drops_terms_the_runtime_would_reject() {
+        assert!(safe_prompting_text("Whispera"));
+        assert!(safe_prompting_text("C++ <3 y [nota sin cierre"));
+        assert!(safe_prompting_text("a < b, y luego un texto bastante largo que supera los 48 bytes > c"));
+        assert!(!safe_prompting_text("<|endoftext|>"));
+        assert!(!safe_prompting_text("[BLANK]"));
+        assert!(!safe_prompting_text("nul\0byte"));
+        let rules = vec![
+            Rule { id: "1".into(), source: "fin".into(), target: "<|endoftext|>".into(), enabled: true },
+            Rule { id: "2".into(), source: "sika".into(), target: "Syka".into(), enabled: true },
+        ];
+        assert_eq!(dictionary_vocabulary(&rules), vec!["Syka".to_owned()]);
+        let prompt = build_run_options("qwen3_asr", None, false, true, &rules).prompt.unwrap();
+        assert!(prompt.contains("Syka") && !prompt.contains("<|"));
+        let only_bad = &rules[..1];
+        assert!(build_run_options("qwen3_asr", None, false, true, only_bad).prompt.is_none());
+    }
+
+    #[test]
+    fn nemotron_locale_maps_spanish_english_and_portuguese() {
+        assert_eq!(nemotron_locale("es"), "es-ES");
+        assert_eq!(nemotron_locale("en"), "en-US");
+        assert_eq!(nemotron_locale("pt"), "pt-BR");
     }
 }

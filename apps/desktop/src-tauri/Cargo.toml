@@ -39,7 +39,7 @@ sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 # On-device transcription; x64 Windows decodes on the GPU through Vulkan.
-transcribe-cpp = { version = "=0.4.1", default-features = false, features = ["vulkan"] }
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["vulkan"] }
 keyring = { version = "3", features = ["windows-native"] }
 clipboard-win = "5.4.1"
 webview2-com = "0.38"
@@ -47,7 +47,7 @@ windows = { version = "0.61", features = ["Win32_Media_Audio", "Win32_Media_Audi
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # On-device transcription on Metal.
-transcribe-cpp = { version = "=0.4.1", default-features = false, features = ["metal"] }
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"] }
 keyring = { version = "3", features = ["apple-native"] }
 
 [dev-dependencies]

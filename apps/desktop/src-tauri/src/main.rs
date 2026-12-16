@@ -25,6 +25,7 @@ mod engine;
 mod floating_window;
 mod groq;
 mod local_asr;
+mod local_models_custom;
 mod video_timing;
 mod lossless_upload;
 mod image_clipboard;
@@ -137,21 +138,74 @@ async fn snapshot(app: tauri::AppHandle) -> Result<Snapshot, String> {
 async fn audio_input_devices() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(audio::input_devices).await.unwrap_or_default()
 }
+fn local_models_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("Los modelos locales se administran desde Configuración".into())
+    }
+}
+// Status reads the manifest and stats model files, possibly on a slow or
+// sleeping drive: keep it off the main (UI) thread.
 #[tauri::command]
-fn local_models() -> local_asr::Status {
-    local_asr::status()
+async fn local_models() -> Result<local_asr::Status, String> {
+    tauri::async_runtime::spawn_blocking(local_asr::status)
+        .await
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
-async fn local_model_install(id: String) -> Result<(), String> {
+async fn local_model_install(window: tauri::WebviewWindow, id: String) -> Result<(), String> {
+    local_models_window(&window)?;
     local_asr::install(id).await
 }
 #[tauri::command]
-fn local_model_cancel() {
-    local_asr::cancel()
+fn local_model_cancel(window: tauri::WebviewWindow) -> Result<(), String> {
+    local_models_window(&window)?;
+    local_asr::cancel();
+    Ok(())
+}
+// Removing waits for a dictation holding the model and deletes files: never on the main thread.
+#[tauri::command]
+async fn local_model_remove(window: tauri::WebviewWindow, id: String) -> Result<(), String> {
+    local_models_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || local_asr::remove(&id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn local_model_remove(id: String) -> Result<(), String> {
-    local_asr::remove(&id)
+async fn local_model_import(
+    window: tauri::WebviewWindow,
+    path: String,
+    name: Option<String>,
+) -> Result<local_models_custom::CustomModelEntry, String> {
+    local_models_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        local_asr::import_custom_model(std::path::Path::new(&path), name.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn local_models_scan_hf(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<local_models_custom::HfFoundModel>, String> {
+    local_models_window(&window)?;
+    tauri::async_runtime::spawn_blocking(local_asr::scan_hf_models)
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn local_model_import_hf(
+    window: tauri::WebviewWindow,
+    path: String,
+    name: Option<String>,
+) -> Result<local_models_custom::CustomModelEntry, String> {
+    local_models_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        local_asr::import_hf_model(std::path::Path::new(&path), name.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn read_settings(app: tauri::AppHandle) -> Result<Settings, String> {
@@ -205,8 +259,13 @@ async fn save_settings(
         {
             return Err("El atajo de dictado debe ser distinto de los de video y captura".into());
         }
+        // A download in flight writes into the folder chosen when it started.
+        if old.models_dir.trim() != settings.models_dir.trim() && local_asr::install_busy() {
+            return Err("Esperá a que termine la descarga del modelo para cambiar la carpeta de modelos".into());
+        }
         shortcuts::update(&app, &old.hotkey, &settings.hotkey)?;
         store.put("settings", &settings)?;
+        local_asr::set_custom_models_dir(&settings.models_dir);
         wallpaper::remove_replaced(&old.app_background_image, &settings.app_background_image);
         health::set_watchdog(&app, settings.watchdog);
         sync_hotkeys(&app);
@@ -1017,11 +1076,12 @@ fn main() {
             updates::start(app.handle());
             health::start(app.handle());
             retention::start(app.handle());
-            tauri::async_runtime::spawn(local_asr::prepare_speech_detector());
             let settings: Settings = app
                 .state::<Store>()
                 .get("settings")
                 .map_err(std::io::Error::other)?;
+            local_asr::set_custom_models_dir(&settings.models_dir);
+            tauri::async_runtime::spawn(local_asr::prepare_speech_detector());
             if let Err(e) = shortcuts::register(app.handle(), &settings.hotkey) {
                 let _ = app.state::<Store>().event(&e);
             }
@@ -1170,6 +1230,9 @@ fn main() {
             local_model_install,
             local_model_cancel,
             local_model_remove,
+            local_model_import,
+            local_models_scan_hf,
+            local_model_import_hf,
             save_settings,
             wallpaper::settings_wallpaper_store,
             read_settings,

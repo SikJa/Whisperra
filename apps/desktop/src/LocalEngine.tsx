@@ -1,12 +1,39 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Download, LoaderCircle, Trash2, X } from "lucide-react";
+import { Check, Download, FolderOpen, HardDrive, LoaderCircle, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { native, type Settings } from "./client";
 import "./local-engine.css";
 
-type LocalModel = { id: string; name: string; description: string; bytes: number; installed: boolean };
+type LocalModel = {
+  id: string;
+  name: string;
+  description: string;
+  bytes: number;
+  installed: boolean;
+  architecture?: string;
+  source?: "catalog" | "import" | "huggingface";
+  languages?: string[];
+  supportsVocabulary?: boolean;
+  supportsStreaming?: boolean;
+  origin?: string;
+};
+type HfFoundModel = {
+  path: string;
+  name: string;
+  repository: string;
+  revision: string;
+  fileName: string;
+  bytes: number;
+  architecture: string;
+  variant: string;
+  languages: string[];
+  supportsVocabulary: boolean;
+  supportsStreaming: boolean;
+  catalogId?: string | null;
+  alreadyImported: boolean;
+};
 type Install = { phase: "" | "downloading" | "verifying" | "error"; model: string; downloaded: number; total: number; error: string };
-type Status = { models: LocalModel[]; install: Install; device: string; loaded: string; error: string };
+type Status = { models: LocalModel[]; install: Install; device: string; loaded: string; error: string; modelsDir?: string; customModelsDir?: string; loading?: boolean };
 
 const size = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
 
@@ -35,24 +62,113 @@ export function LocalEngine({
   keyConfigured?: boolean;
 }) {
   const [status, setStatus] = useState<Status>();
+  const [importing, setImporting] = useState(false);
+  const [scanningHf, setScanningHf] = useState(false);
+  const [hfResults, setHfResults] = useState<HfFoundModel[] | null>(null);
   const engine = settings.transcriptionEngine ?? "groq";
   const selected = settings.localModel ?? "parakeet-v3";
   const busy = status?.install.phase === "downloading" || status?.install.phase === "verifying";
-  const refresh = () => { if (native) void invoke<Status>("local_models").then(setStatus).catch(() => {}); };
-  useEffect(refresh, []);
-
-  // Poll only while a download runs or the model is still loading.
+  const loading = status?.loading === true;
+  const refresh = () => { if (native) void invoke<Status>("local_models").then(next => { if (next) setStatus(next); }).catch(() => {}); };
+  const wantedDir = (settings.modelsDir ?? "").trim();
+  // The folder setting reaches the backend through the debounced autosave: re-read
+  // until the backend reports it applied (bounded, in case saving is rejected).
   useEffect(() => {
-    if (!busy && !(engine === "local" && status && !status.loaded && !status.error && status.models.some(m => m.id === selected && m.installed))) return;
+    setHfResults(null);
+    refresh();
+    if (!native) return;
+    let alive = true;
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries += 1;
+      void invoke<Status>("local_models").then(next => {
+        if (!alive || !next) return;
+        setStatus(next);
+        if ((next.customModelsDir ?? "") === wantedDir || tries >= 10) clearInterval(timer);
+      }).catch(() => { if (tries >= 10) clearInterval(timer); });
+    }, 300);
+    return () => { alive = false; clearInterval(timer); };
+  }, [wantedDir]);
+
+  // Choosing an engine/model saves through autosave and then preloads: look
+  // again shortly so the load-in-progress poll below can pick it up.
+  useEffect(() => {
+    if (!native || engine !== "local") return;
+    const timers = [600, 1500].map(ms => setTimeout(refresh, ms));
+    return () => timers.forEach(clearTimeout);
+  }, [engine, selected]);
+
+  // Poll only while a download runs or a model load is actually in progress
+  // (an idle-unloaded model is not "loading" and must not poll forever).
+  useEffect(() => {
+    if (!busy && !loading) return;
     const id = setInterval(refresh, 400);
     return () => clearInterval(id);
-  }, [busy, engine, selected, status?.loaded]);
+  }, [busy, loading]);
 
   const install = (id: string) => {
     void invoke("local_model_install", { id }).then(() => { refresh(); patch({ localModel: id }); }).catch(e => { refresh(); if (!String(e).includes("cancelada")) onError(String(e)); });
     setTimeout(refresh, 100);
   };
   const remove = (id: string) => void invoke("local_model_remove", { id }).then(refresh).catch(e => onError(String(e)));
+  const importGguf = async () => {
+    if (!native || importing) return;
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({
+        multiple: false,
+        title: "Importar modelo de voz local",
+        filters: [{ name: "Modelos GGUF / Whisper", extensions: ["gguf", "bin"] }],
+      });
+      if (!picked || typeof picked !== "string") return;
+      setImporting(true);
+      const entry = await invoke<{ id: string }>("local_model_import", { path: picked });
+      refresh();
+      patch({ localModel: entry.id });
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setImporting(false);
+    }
+  };
+  const scanHf = async () => {
+    if (!native || scanningHf) return;
+    setScanningHf(true);
+    try {
+      const found = await invoke<HfFoundModel[]>("local_models_scan_hf");
+      setHfResults(found);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setScanningHf(false);
+    }
+  };
+  const linkHf = async (model: HfFoundModel) => {
+    if (!native || importing) return;
+    setImporting(true);
+    try {
+      const entry = await invoke<{ id: string }>("local_model_import_hf", { path: model.path, name: model.name });
+      refresh();
+      patch({ localModel: entry.id });
+      setHfResults(prev => prev ? prev.map(item => item.path === model.path ? { ...item, alreadyImported: true } : item) : prev);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setImporting(false);
+    }
+  };
+  const pickModelsDir = async () => {
+    if (!native) return;
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({ directory: true, multiple: false, title: "Elegir carpeta para modelos locales" });
+      if (picked && typeof picked === "string") {
+        patch({ modelsDir: picked });
+      }
+    } catch (e) {
+      onError(String(e));
+    }
+  };
   const ready = status?.models.find(m => m.id === selected)?.installed ?? false;
   useEffect(() => { onReady?.(ready); }, [ready]);
 
@@ -125,15 +241,15 @@ export function LocalEngine({
         ) : (
           <>
             <span className="local-hint">
-              {status?.loaded
+              {status?.loaded && status.loaded === selected
                 ? `Activo en ${status.device}. Libera RAM tras 10 min en reposo.`
                 : "Privado y sin internet. Usa Vulkan si hay placa de video."}
             </span>
-            {!status?.loaded && !status?.error && ready ? (
+            {!status?.loaded && loading && ready ? (
               <span className="swift-status"><LoaderCircle size={12} className="update-spinner" />Cargando…</span>
             ) : (
               <span className="swift-status" data-tone={ready ? "ok" : "warn"}>
-                <i />{status?.loaded ? "En memoria" : ready ? "Instalado" : "Sin modelo"}
+                <i />{status?.loaded === selected ? "En memoria" : ready ? "Instalado" : "Sin modelo"}
               </span>
             )}
           </>
@@ -158,7 +274,13 @@ export function LocalEngine({
                   >
                     <span className="local-model-radio">{model.installed && selected === model.id && <Check size={12} />}</span>
                     <span>
-                      <strong>{model.name}</strong>
+                      <strong className="local-model-title">
+                        <span>{model.name}</span>
+                        {model.supportsVocabulary && <span className="local-model-tag">Vocabulario</span>}
+                        {model.supportsStreaming && <span className="local-model-tag">Streaming</span>}
+                        {model.source === "import" && <span className="local-model-tag">Propio</span>}
+                        {model.source === "huggingface" && <span className="local-model-tag">Hugging Face</span>}
+                      </strong>
                       <small>{model.description}</small>
                     </span>
                   </button>
@@ -181,6 +303,75 @@ export function LocalEngine({
                 </div>
               );
             })}
+          </div>
+
+          <div className="local-tools-bar">
+            <button type="button" className="local-model-action" disabled={busy || importing || !native} onClick={() => void importGguf()}>
+              {importing ? <LoaderCircle size={14} className="update-spinner" /> : <Plus size={14} />}
+              Importar .gguf
+            </button>
+            <button type="button" className="local-model-action" data-variant="subtle" disabled={scanningHf || !native} onClick={() => void scanHf()}>
+              {scanningHf ? <LoaderCircle size={14} className="update-spinner" /> : <Search size={14} />}
+              Buscar en caché Hugging Face
+            </button>
+          </div>
+
+          {hfResults !== null && (
+            <div className="local-hf-panel">
+              <div className="local-hf-head">
+                <strong>Modelos encontrados en Hugging Face ({hfResults.length})</strong>
+                <button type="button" className="local-model-action" data-variant="ghost" onClick={() => setHfResults(null)} aria-label="Cerrar resultados de Hugging Face">
+                  <X size={14} />
+                </button>
+              </div>
+              {hfResults.length === 0 ? (
+                <p className="local-hint">No se encontraron modelos ASR GGUF compatibles en tu caché local de Hugging Face.</p>
+              ) : (
+                <div className="local-models">
+                  {hfResults.map(item => (
+                    <div className="local-model" key={item.path}>
+                      <div className="local-model-pick">
+                        <span>
+                          <strong>{item.name}</strong>
+                          <small>{item.repository}@{item.revision} · {item.architecture}</small>
+                        </span>
+                      </div>
+                      <span className="local-model-size">{size(item.bytes)}</span>
+                      <button
+                        type="button"
+                        className="local-model-action"
+                        disabled={importing || item.alreadyImported}
+                        onClick={() => void linkHf(item)}
+                      >
+                        {item.alreadyImported ? "Agregado" : "Usar"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="local-dir-row">
+            <span className="local-dir-copy">
+              <HardDrive size={14} />
+              <span>
+                <strong>Carpeta de modelos</strong>
+                <small title={status?.modelsDir || settings.modelsDir || ""}>
+                  {settings.modelsDir || status?.modelsDir || "Perfil predeterminado"}
+                </small>
+              </span>
+            </span>
+            <div className="local-dir-actions">
+              <button type="button" className="local-model-action" data-variant="subtle" disabled={!native || busy || importing} onClick={() => void pickModelsDir()}>
+                <FolderOpen size={14} />Cambiar
+              </button>
+              {settings.modelsDir && (
+                <button type="button" className="local-model-action" data-variant="ghost" disabled={busy || importing} onClick={() => patch({ modelsDir: "" })} aria-label="Volver a la carpeta predeterminada">
+                  <RotateCcw size={14} />
+                </button>
+              )}
+            </div>
           </div>
         </>
       )}

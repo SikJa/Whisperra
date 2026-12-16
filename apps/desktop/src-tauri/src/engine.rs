@@ -271,9 +271,12 @@ fn control_locked(
             let rules: Vec<Rule> = app.state::<Store>().get("rules")?;
             let local = settings.transcription_engine == "local";
             if local {
-                let model = crate::local_asr::spec(&settings.local_model).ok_or("Modelo local desconocido")?;
-                if !crate::local_asr::installed(model) {
-                    return Err(format!("Instalá el modelo local {} en Configuración › Transcripción", model.name));
+                if !crate::local_asr::is_known_model(&settings.local_model) {
+                    return Err("Modelo local desconocido".into());
+                }
+                if !crate::local_asr::is_installed(&settings.local_model) {
+                    let name = crate::local_asr::model_name(&settings.local_model);
+                    return Err(format!("Instalá el modelo local {name} en Configuración › Transcripción"));
                 }
                 crate::local_asr::preload(&settings);
             } else if groq::api_key().is_err() {
