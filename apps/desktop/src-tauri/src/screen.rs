@@ -290,11 +290,45 @@ fn hide_selectors(app: &tauri::AppHandle, screen: &Screen) {
             }
         }
     }
-    // Reclaim capture WebView2 renderer RAM after 45s idle; a new capture cancels via generation.
+    // Reclaim capture WebView2 RAM while idle; a new capture cancels via generation.
+    // 45 s: selector and frozen-frame windows go, the editor is suspended (or destroyed
+    // right away in Light mode / low RAM). The main editor goes at 120 s.
     let app_idle = app.clone();
     let secondary = screen.secondary;
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(45)).await;
+        const SELECTORS_AFTER: Duration = Duration::from_secs(45);
+        tokio::time::sleep(SELECTORS_AFTER).await;
+        let first = app_idle.clone();
+        let pending = tauri::async_runtime::spawn_blocking(move || {
+            let screen = session::screen(&first, if secondary { "image-session" } else { "screen" });
+            let Ok(_gate) = screen.gate.try_lock() else { return false; };
+            if screen.frozen_generation.load(Ordering::SeqCst) != generation || screen.busy() {
+                return false;
+            }
+            for (label, window) in first.webview_windows() {
+                if label.starts_with(if secondary { "image-select-" } else { "screen-select-" })
+                    || label.starts_with(if secondary { "image-freeze-" } else { "screen-freeze-" })
+                {
+                    if !window.is_visible().unwrap_or(true) {
+                        crate::lifecycle::retire(&window);
+                    }
+                }
+            }
+            let lean = crate::memory_guard::lean();
+            if secondary || crate::lifecycle::editor_release_after(lean) <= SELECTORS_AFTER {
+                crate::screen_editor::destroy_session(&first, secondary);
+                false
+            } else {
+                crate::screen_editor::suspend_session(&first, secondary);
+                true
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if !pending {
+            return;
+        }
+        tokio::time::sleep(crate::lifecycle::editor_release_after(false).saturating_sub(SELECTORS_AFTER)).await;
         let _ = tauri::async_runtime::spawn_blocking(move || {
             let screen = session::screen(&app_idle, if secondary { "image-session" } else { "screen" });
             let Ok(_gate) = screen.gate.try_lock() else { return; };
@@ -302,18 +336,27 @@ fn hide_selectors(app: &tauri::AppHandle, screen: &Screen) {
                 return;
             }
             crate::screen_editor::destroy_session(&app_idle, secondary);
-            for (label, window) in app_idle.webview_windows() {
-                if label.starts_with(if secondary { "image-select-" } else { "screen-select-" })
-                    || label.starts_with(if secondary { "image-freeze-" } else { "screen-freeze-" })
-                {
-                    if !window.is_visible().unwrap_or(true) {
-                        let _ = window.destroy();
-                    }
-                }
-            }
         })
         .await;
     });
+}
+/// Destroys one hidden capture surface (selector, frozen frame, ink, tools) when its
+/// session is idle. Used by the memory guard under pressure and after a renderer crash.
+pub(crate) fn release_idle_window(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> bool {
+    let label = window.label().to_string();
+    let scope = if label.starts_with("image-") { "image-session" } else { "screen" };
+    let screen = session::screen(app, scope);
+    let Ok(_gate) = screen.gate.try_lock() else { return false; };
+    if screen.busy() || window.is_visible().unwrap_or(true) {
+        return false;
+    }
+    // The tools window is owned by the ink window: it must go first.
+    if let Some(tools) = crate::screen_editor::owned_tools(&label).and_then(|tools| app.get_webview_window(&tools)) {
+        if !tools.is_visible().unwrap_or(true) && !crate::lifecycle::is_retiring(tools.label()) {
+            crate::lifecycle::retire(&tools);
+        }
+    }
+    crate::lifecycle::retire(window)
 }
 fn release_escape(app: &tauri::AppHandle, secondary: bool) {
     let other=session::screen(app,if secondary {"screen"}else{"image-session"});
@@ -1382,7 +1425,8 @@ fn selector_window(app: &tauri::AppHandle, label: &str) -> Result<tauri::Webview
     // only one of them creates it, the other gets the same window.
     static CREATING: Mutex<()> = Mutex::new(());
     let _creating = CREATING.lock().map_err(|_| "Captura ocupada")?;
-    Ok(match app.get_webview_window(label) {
+    // A window being destroyed for idleness is waited out and rebuilt, never reused.
+    Ok(match crate::lifecycle::usable(app, label) {
                 Some(w) => w,
                 None => tauri::WebviewWindowBuilder::new(
                     app,
@@ -1400,6 +1444,10 @@ fn selector_window(app: &tauri::AppHandle, label: &str) -> Result<tauri::Webview
                 .resizable(false)
                 .visible(false)
                 .build()
+                .map(|window| {
+                    crate::memory_guard::watch_renderer(&window);
+                    window
+                })
                 .map_err(|e| e.to_string())?,
     })
 }

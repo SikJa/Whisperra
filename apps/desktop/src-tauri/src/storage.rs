@@ -75,8 +75,39 @@ pub struct Settings {
     /// Hands-free silence auto-stop threshold in seconds; `0.0` disables auto-stop.
     #[serde(default)]
     pub auto_stop_secs: f32,
+    /// Aggressive low-RAM profile: no prewarming, fast WebView/model release.
+    #[serde(default)]
+    pub low_memory_mode: bool,
+    /// Pause-aware chunking for long local dictations; false falls back to fixed windows.
+    #[serde(default = "default_true")]
+    pub smart_pause_chunking: bool,
+    /// Hours to keep raw dictation audio files (`recordings/`); `0` disables auto-delete.
+    #[serde(default = "default_audio_retention_hours")]
+    pub dictation_audio_retention_hours: u32,
+    /// Days to keep transcript text rows in SQLite `history`; `0` keeps forever.
+    #[serde(default = "default_text_retention_days")]
+    pub dictation_text_retention_days: u32,
+    /// Soft disk quota in MB across recordings + screen-recordings + shared packages (`0` = unlimited).
+    #[serde(default = "default_storage_quota_mb")]
+    pub storage_quota_mb: u32,
 }
 const BUNDLED_WALLPAPER: &str = "bundled";
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_audio_retention_hours() -> u32 {
+    48
+}
+
+fn default_text_retention_days() -> u32 {
+    30
+}
+
+fn default_storage_quota_mb() -> u32 {
+    2048
+}
 
 fn default_stt_profile() -> String {
     crate::stt_providers::DEFAULT_GROQ_ID.into()
@@ -123,6 +154,11 @@ impl Default for Settings {
             stt_profiles: Vec::new(),
             spoken_formatting: false,
             auto_stop_secs: 0.0,
+            low_memory_mode: false,
+            smart_pause_chunking: true,
+            dictation_audio_retention_hours: default_audio_retention_hours(),
+            dictation_text_retention_days: default_text_retention_days(),
+            storage_quota_mb: default_storage_quota_mb(),
         }
     }
 }
@@ -176,6 +212,15 @@ impl Settings {
             || (self.auto_stop_secs != 0.0 && !(0.8..=15.0).contains(&self.auto_stop_secs))
         {
             return Err("El tiempo de corte automático por silencio debe ser 0 o estar entre 0,8 y 15 segundos".into());
+        }
+        if self.dictation_audio_retention_hours > 8760 {
+            return Err("La retención de audios debe estar entre 0 y 8760 horas".into());
+        }
+        if self.dictation_text_retention_days > 3650 {
+            return Err("La retención del historial de texto debe estar entre 0 y 3650 días".into());
+        }
+        if self.storage_quota_mb != 0 && !(256..=102_400).contains(&self.storage_quota_mb) {
+            return Err("El límite de espacio en disco debe ser 0 (sin límite) o estar entre 256 MB y 100 GB".into());
         }
         if !["es", "en", "pt", "auto"].contains(&self.language.as_str()) {
             return Err("Idioma no admitido".into());

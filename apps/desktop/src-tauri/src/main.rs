@@ -38,6 +38,7 @@ mod image_clipboard;
 mod timestamp_bench;
 mod health;
 mod lifecycle;
+mod memory_guard;
 mod incremental;
 mod upload_tail;
 mod retention;
@@ -62,7 +63,7 @@ mod tray;
 use storage::{Rule, Settings, Snapshot, Store};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    RwLock,
+    Mutex, RwLock,
 };
 use tauri::{Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -117,7 +118,8 @@ pub(crate) fn sync_hotkeys(app: &tauri::AppHandle) -> HotkeyCache {
 }
 
 #[tauri::command]
-fn open_groq_console() -> Result<(), String> {
+fn open_groq_console(window: tauri::WebviewWindow) -> Result<(), String> {
+    settings_window(&window)?;
     platform::open_url("https://console.groq.com/keys")
 }
 
@@ -144,11 +146,14 @@ async fn snapshot(app: tauri::AppHandle) -> Result<Snapshot, String> {
 async fn audio_input_devices() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(audio::input_devices).await.unwrap_or_default()
 }
-fn local_models_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+/// Settings, credentials, models and file imports are only driven from the Settings
+/// window (`main`, which also hosts Onboarding). Overlays, the recorder, the clipboard
+/// panel and media viewers must not reach them even if their page is compromised.
+pub(crate) fn settings_window(window: &tauri::WebviewWindow) -> Result<(), String> {
     if window.label() == "main" {
         Ok(())
     } else {
-        Err("Los modelos locales se administran desde Configuración".into())
+        Err("Esta acción solo está disponible desde Configuración".into())
     }
 }
 // Status reads the manifest and stats model files, possibly on a slow or
@@ -161,19 +166,19 @@ async fn local_models() -> Result<local_asr::Status, String> {
 }
 #[tauri::command]
 async fn local_model_install(window: tauri::WebviewWindow, id: String) -> Result<(), String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     local_asr::install(id).await
 }
 #[tauri::command]
 fn local_model_cancel(window: tauri::WebviewWindow) -> Result<(), String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     local_asr::cancel();
     Ok(())
 }
 // Removing waits for a dictation holding the model and deletes files: never on the main thread.
 #[tauri::command]
 async fn local_model_remove(window: tauri::WebviewWindow, id: String) -> Result<(), String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || local_asr::remove(&id))
         .await
         .map_err(|e| e.to_string())?
@@ -184,7 +189,7 @@ async fn local_model_import(
     path: String,
     name: Option<String>,
 ) -> Result<local_models_custom::CustomModelEntry, String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         local_asr::import_custom_model(std::path::Path::new(&path), name.as_deref())
     })
@@ -195,7 +200,7 @@ async fn local_model_import(
 async fn local_models_scan_hf(
     window: tauri::WebviewWindow,
 ) -> Result<Vec<local_models_custom::HfFoundModel>, String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(local_asr::scan_hf_models)
         .await
         .map_err(|e| e.to_string())?
@@ -206,7 +211,7 @@ async fn local_model_import_hf(
     path: String,
     name: Option<String>,
 ) -> Result<local_models_custom::CustomModelEntry, String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         local_asr::import_hf_model(std::path::Path::new(&path), name.as_deref())
     })
@@ -218,7 +223,7 @@ async fn stt_profile_statuses(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
 ) -> Result<Vec<stt_providers::SttProfileStatus>, String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let settings: Settings = app.state::<Store>().get("settings")?;
         Ok(stt_providers::profile_statuses(&settings))
@@ -232,7 +237,7 @@ async fn save_stt_profile_key(
     profile_id: String,
     key: String,
 ) -> Result<(), String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || stt_providers::save_key(&profile_id, &key))
         .await
         .map_err(|e| e.to_string())?
@@ -242,7 +247,7 @@ async fn delete_stt_profile_key(
     window: tauri::WebviewWindow,
     profile_id: String,
 ) -> Result<(), String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || stt_providers::delete_key(&profile_id))
         .await
         .map_err(|e| e.to_string())?
@@ -253,21 +258,21 @@ async fn test_stt_profile(
     profile: stt_providers::SttProfile,
     key_override: Option<String>,
 ) -> Result<stt_providers::SttTestResult, String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     stt_providers::test_profile(&profile, key_override).await
 }
 #[tauri::command]
 async fn gpu_health_status(
     window: tauri::WebviewWindow,
 ) -> Result<Vec<gpu_health::GpuFailure>, String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(gpu_health::failures)
         .await
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
 async fn gpu_health_reset(window: tauri::WebviewWindow) -> Result<(), String> {
-    local_models_window(&window)?;
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(gpu_health::reset)
         .await
         .map_err(|e| e.to_string())?
@@ -308,9 +313,11 @@ async fn save_transcript(
 }
 #[tauri::command]
 async fn save_settings(
+    window: tauri::WebviewWindow,
     settings: Settings,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<Store>();
         settings.validate()?;
@@ -335,6 +342,7 @@ async fn save_settings(
         local_asr::set_custom_models_dir(&settings.models_dir);
         wallpaper::remove_replaced(&old.app_background_image, &settings.app_background_image);
         health::set_watchdog(&app, settings.watchdog);
+        memory_guard::set_low_memory_mode(settings.low_memory_mode);
         sync_hotkeys(&app);
         local_asr::preload(&settings);
         Ok(())
@@ -349,7 +357,13 @@ async fn read_rules(app: tauri::AppHandle) -> Result<Vec<Rule>, String> {
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn save_rules(rules: Vec<Rule>, expected_rules: Vec<Rule>, app: tauri::AppHandle) -> Result<(), String> {
+async fn save_rules(
+    window: tauri::WebviewWindow,
+    rules: Vec<Rule>,
+    expected_rules: Vec<Rule>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    settings_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         groq::validate_rules(&rules)?;
         app.state::<Store>().replace_rules(&rules, &expected_rules)
@@ -358,7 +372,11 @@ async fn save_rules(rules: Vec<Rule>, expected_rules: Vec<Rule>, app: tauri::App
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn save_api_key(key: String) -> Result<(), String> {
+async fn save_api_key(window: tauri::WebviewWindow, key: String) -> Result<(), String> {
+    settings_window(&window)?;
+    store_api_key(key).await
+}
+async fn store_api_key(key: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let key = key.trim();
         if key.is_empty() || key.len() > 1024 || key.chars().any(char::is_whitespace) {
@@ -371,10 +389,12 @@ async fn save_api_key(key: String) -> Result<(), String> {
 }
 #[tauri::command]
 async fn transcribe_file(
+    window: tauri::WebviewWindow,
     path: String,
     app: tauri::AppHandle,
     store: State<'_, Store>,
 ) -> Result<String, String> {
+    settings_window(&window)?;
     let _updating = updates::work(&app)?;
     let engine = app.state::<engine::Engine>();
     {
@@ -450,12 +470,14 @@ fn compact_audio(binary: Option<&std::path::Path>, source: &std::path::Path) -> 
     Ok(Some(scratch))
 }
 #[tauri::command]
-fn import_legacy(path: String, store: State<Store>) -> Result<String, String> {
+fn import_legacy(window: tauri::WebviewWindow, path: String, store: State<Store>) -> Result<String, String> {
+    settings_window(&window)?;
     legacy::import(&store, std::path::Path::new(&path))
 }
 
 #[tauri::command]
-async fn import_groq_key(path: String) -> Result<(), String> {
+async fn import_groq_key(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
+    settings_window(&window)?;
     let path = std::path::Path::new(&path);
     let mut key = String::new();
     if let Ok(values) = dotenvy::from_path_iter(path.join(".env")) {
@@ -480,7 +502,7 @@ async fn import_groq_key(path: String) -> Result<(), String> {
     if key.is_empty() {
         return Err("No se encontro una clave Groq en esa carpeta".into());
     }
-    save_api_key(key).await
+    store_api_key(key).await
 }
 #[tauri::command]
 fn copy_text(text: String, app: tauri::AppHandle) -> Result<(), String> {
@@ -510,8 +532,13 @@ async fn toggle_recorder(window: tauri::WebviewWindow, app: tauri::AppHandle) ->
         prepare_recorder(app, true)
     }).await.map_err(|e| e.to_string())?
 }
+/// Serializes building/showing the recorder with its idle destruction, so a shortcut can
+/// never show a window that a timer is destroying at the same moment.
+static RECORDER_LIFECYCLE: Mutex<()> = Mutex::new(());
+/// Never called on the main thread: it may build a WebView2 or wait for a retiring one.
 fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("recorder") {
+    let _lifecycle = RECORDER_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(w) = lifecycle::usable(&app, "recorder") {
         // Show via SWP_SHOWWINDOW|SWP_NOACTIVATE so tao's ShowWindow(SW_SHOW) never steals focus.
         if visible {
             set_webview_visible(&w, true);
@@ -541,6 +568,7 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
     .visible(false)
     .build()
     .map_err(|e| e.to_string())?;
+    memory_guard::watch_renderer(&window);
     if visible {
         set_webview_visible(&window, true);
         floating_window::show_passive(&window)?;
@@ -552,6 +580,32 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
     }
     Ok(())
 }
+/// Destroys the hidden, idle recorder WebView. `generation` (from the idle timer) is
+/// cancelled by any show in between. The next dictation rebuilds it after the microphone
+/// is already open, so no audio is lost. Returns whether it is going away.
+pub(crate) fn release_recorder(app: &tauri::AppHandle, generation: Option<u64>, release_with_error: bool) -> bool {
+    // Being shown or built right now: not idle.
+    let Ok(_lifecycle) = RECORDER_LIFECYCLE.try_lock() else { return false; };
+    let Some(window) = app.get_webview_window("recorder") else { return false; };
+    if lifecycle::is_retiring("recorder")
+        || generation.is_some_and(|g| RECORDER_IDLE_GEN.load(Ordering::SeqCst) != g)
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    if RECORDER_SHOW_REQUESTED.load(Ordering::SeqCst) {
+        return false;
+    }
+    if floating_window::on_screen(&window) || engine::take_active(app) {
+        return false;
+    }
+    let Some(engine) = app.try_state::<engine::Engine>() else { return false; };
+    let state = engine.recorder.snapshot();
+    if !lifecycle::recorder_idle(&state.phase, engine.processing.load(Ordering::SeqCst), &state.error, release_with_error) {
+        return false;
+    }
+    lifecycle::retire(&window)
+}
 
 #[tauri::command]
 fn settings_window_action(window:tauri::WebviewWindow,action:String)->Result<bool,String>{
@@ -560,7 +614,8 @@ fn settings_window_action(window:tauri::WebviewWindow,action:String)->Result<boo
         "state"=>{},
         "minimize"=>window.minimize().map_err(|e|e.to_string())?,
         "maximize"=>{if window.is_maximized().map_err(|e|e.to_string())?{window.unmaximize().map_err(|e|e.to_string())?;}else{window.maximize().map_err(|e|e.to_string())?;}},
-        "close"=>window.close().map_err(|e|e.to_string())?,
+        // Settings is destroyed on close: do not query a window that is going away.
+        "close"=>{window.close().map_err(|e|e.to_string())?;return Ok(false);},
         _=>return Err("Acción de ventana no válida".into()),
     }
     window.is_maximized().map_err(|e|e.to_string())
@@ -857,17 +912,22 @@ pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) 
         #[cfg(windows)]
         park_recorder_webview(window, generation, false, false);
         // Suspend recorder after 15s idle (keeping NORMAL memory target for < 40 ms wake);
-        // only drop to LOW memory target after 3 minutes of deep idle.
+        // drop to LOW memory target after 3 minutes, and destroy the WebView after 5 minutes
+        // (60 s in Light mode or low RAM): with no WebView left Chromium also ends its GPU
+        // and browser processes.
         let app = window.app_handle().clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            const PARK_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
+            const LOW_AFTER: std::time::Duration = std::time::Duration::from_secs(180);
+            tokio::time::sleep(PARK_AFTER).await;
             if RECORDER_IDLE_GEN.load(Ordering::SeqCst) != generation {
                 return;
             }
+            let lean = memory_guard::lean();
             if let Some(w) = app.get_webview_window("recorder") {
                 if !floating_window::on_screen(&w) {
                     #[cfg(windows)]
-                    park_recorder_webview(&w, generation, true, false);
+                    park_recorder_webview(&w, generation, true, lean);
                     let trim_app = app.clone();
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         if RECORDER_IDLE_GEN.load(Ordering::SeqCst) != generation {
@@ -885,14 +945,27 @@ pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) 
                     .await;
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_secs(165)).await;
+            let release_after = lifecycle::recorder_release_after(lean);
+            let mut waited = PARK_AFTER;
+            if release_after > LOW_AFTER {
+                tokio::time::sleep(LOW_AFTER - PARK_AFTER).await;
+                waited = LOW_AFTER;
+                if RECORDER_IDLE_GEN.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                #[cfg(windows)]
+                if let Some(w) = app.get_webview_window("recorder") {
+                    park_recorder_webview(&w, generation, true, true);
+                }
+            }
+            tokio::time::sleep(release_after.saturating_sub(waited)).await;
             if RECORDER_IDLE_GEN.load(Ordering::SeqCst) != generation {
                 return;
             }
-            #[cfg(windows)]
-            if let Some(w) = app.get_webview_window("recorder") {
-                park_recorder_webview(&w, generation, true, true);
-            }
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                release_recorder(&app, Some(generation), false);
+            })
+            .await;
         });
         return;
     }
@@ -926,13 +999,92 @@ pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) 
         schedule_working_set_trim(window.app_handle().clone());
     }
 }
+/// Where Settings was when it was last closed, so a rebuilt window opens in the same place.
+static SETTINGS_GEOMETRY: Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>, bool)>> = Mutex::new(None);
+static SETTINGS_BUILD: Mutex<()> = Mutex::new(());
+fn remember_settings_geometry(window: &tauri::Window) {
+    if let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) {
+        let maximized = window.is_maximized().unwrap_or(false);
+        *SETTINGS_GEOMETRY.lock().unwrap_or_else(|e| e.into_inner()) = Some((position, size, maximized));
+    }
+}
+/// Builds Settings (`main`) like `tauri.conf.json` does. `view` opens a section directly
+/// (`?view=updates`, `?view=import`), since a fresh page would miss an event sent now.
+/// Never called on the main thread: building a WebView2 there would deadlock.
+fn build_settings_window(app: &tauri::AppHandle, view: Option<&str>) -> Result<tauri::WebviewWindow, String> {
+    let url = match view {
+        Some(view) => format!("index.html?view={view}"),
+        None => "index.html".to_string(),
+    };
+    let window = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App(url.into()))
+        .title("Whispera · Configuración")
+        .inner_size(900., 720.)
+        .min_inner_size(620., 520.)
+        .transparent(true)
+        .decorations(false)
+        .visible(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/cristal/64x64.png")) {
+        let _ = window.set_icon(icon);
+    }
+    let geometry = *SETTINGS_GEOMETRY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((position, size, maximized)) = geometry {
+        // A monitor unplugged since then must not leave Settings off screen.
+        let visible = app.available_monitors().unwrap_or_default().iter().any(|monitor| {
+            let (origin, extent) = (monitor.position(), monitor.size());
+            let (x, y) = (position.x + 48, position.y + 16);
+            x >= origin.x && y >= origin.y && x < origin.x + extent.width as i32 && y < origin.y + extent.height as i32
+        });
+        if visible {
+            let _ = window.set_size(size);
+            let _ = window.set_position(position);
+        }
+        if maximized {
+            let _ = window.maximize();
+        }
+    }
+    apply_settings_backdrop(&window);
+    memory_guard::watch_renderer(&window);
+    Ok(window)
+}
+/// Opens Settings, rebuilding it if it was destroyed on close or while idle. Safe on any
+/// thread: an existing window is shown at once; a missing one is built on a worker.
+fn open_settings_view(app: tauri::AppHandle, view: Option<&'static str>, event: Option<&'static str>) -> Result<(), String> {
+    if let Some(window) = lifecycle::usable(&app, "main") {
+        show_settings(&app, &window)?;
+        if let Some(event) = event {
+            tauri::Emitter::emit_to(&app, "main", event, ()).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = (|| {
+            let _build = SETTINGS_BUILD.lock().unwrap_or_else(|e| e.into_inner());
+            // Another request may have rebuilt it meanwhile: reuse that one.
+            if let Some(window) = lifecycle::usable(&app, "main") {
+                show_settings(&app, &window)?;
+                if let Some(event) = event {
+                    let _ = tauri::Emitter::emit_to(&app, "main", event, ());
+                }
+                return Ok(());
+            }
+            let window = build_settings_window(&app, view)?;
+            show_settings(&app, &window)
+        })();
+        if let Err(error) = result {
+            let _ = app.state::<Store>().event(&format!("Configuración: {error}"));
+        }
+    });
+    Ok(())
+}
 #[tauri::command]
 fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
-    let w = app
-        .get_webview_window("main")
-        .ok_or("Configuracion no disponible")?;
-    let _ = library::hide(&app);
-    set_webview_visible(&w, true);
+    open_settings_view(app, None, None)
+}
+fn show_settings(app: &tauri::AppHandle, w: &tauri::WebviewWindow) -> Result<(), String> {
+    let _ = library::hide(app);
+    set_webview_visible(w, true);
     w.unminimize().map_err(|e| e.to_string())?;
     w.show().map_err(|e| e.to_string())?;
     let window = w.clone();
@@ -951,8 +1103,7 @@ fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
 }
 #[tauri::command]
 fn open_updates(app: tauri::AppHandle) -> Result<(), String> {
-    open_settings(app.clone())?;
-    tauri::Emitter::emit_to(&app, "main", "updater-open", ()).map_err(|e| e.to_string())
+    open_settings_view(app, Some("updates"), Some("updater-open"))
 }
 #[tauri::command]
 async fn open_recording_details(app: tauri::AppHandle) -> Result<(), String> {
@@ -979,8 +1130,7 @@ async fn open_recording_details(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn open_import(app: tauri::AppHandle) -> Result<(), String> {
-    open_settings(app.clone())?;
-    tauri::Emitter::emit_to(&app, "main", "file-import-open", ()).map_err(|e| e.to_string())
+    open_settings_view(app, Some("import"), Some("file-import-open"))
 }
 
 static APP_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -1078,6 +1228,7 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
+            lifecycle::mark_main_thread();
             disable_power_throttling();
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -1088,6 +1239,7 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_icon(tauri::image::Image::from_bytes(include_bytes!("../icons/cristal/64x64.png"))?)?;
                 apply_settings_backdrop(&window);
+                memory_guard::watch_renderer(&window);
             }
             paste_focus::start();
             let dir = app.path().app_data_dir()?;
@@ -1166,14 +1318,20 @@ fn main() {
             sync_hotkeys(app.handle());
             windows_capture_keys::start(app.handle());
             // Creating the dictation window takes about a second (a new WebView2);
-            // do it hidden after startup instead of on the first shortcut press.
-            let recorder_app = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                if recorder_app.get_webview_window("recorder").is_none() {
-                    let _ = tauri::async_runtime::spawn_blocking(move || prepare_recorder(recorder_app, false)).await;
-                }
-            });
+            // do it hidden after startup instead of on the first shortcut press, unless
+            // Light mode or low RAM asks to keep startup lean (the microphone still opens
+            // before the window, so the first take only shows its recorder later).
+            if settings.low_memory_mode || memory_guard::is_low_memory() {
+                lifecycle::record("Recorder prewarm skipped (Light mode or low RAM)");
+            } else {
+                let recorder_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    if recorder_app.get_webview_window("recorder").is_none() {
+                        let _ = tauri::async_runtime::spawn_blocking(move || prepare_recorder(recorder_app, false)).await;
+                    }
+                });
+            }
             app.manage(tray::TrayMenu::default());
             tauri::tray::TrayIconBuilder::new()
                 .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/cristal/32x32.png"))?)
@@ -1210,7 +1368,24 @@ fn main() {
                 }
             } else if let Some(window) = app.get_webview_window("main") {
                 set_webview_visible(&window, false);
+                // Started in the tray: Settings is not needed. Release its WebView2 once
+                // it has initialised instead of keeping ~55 MB (plus Chromium's GPU
+                // process) asleep; `open_settings` rebuilds it on demand.
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _build = SETTINGS_BUILD.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(window) = app.get_webview_window("main") {
+                            if !window.is_visible().unwrap_or(true) && lifecycle::retire(&window) {
+                                lifecycle::record("Settings WebView released after starting in the tray");
+                            }
+                        }
+                    })
+                    .await;
+                });
             }
+            memory_guard::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1340,9 +1515,21 @@ fn main() {
             engine::pending_recordings,
             engine::retry_recording,
             engine::copy_recording,
-            engine::reveal_recording
+            engine::reveal_recording,
+            memory_guard::memory_stats,
+            memory_guard::memory_release_idle,
+            retention::storage_usage,
+            retention::storage_clean_now
         ])
         .on_window_event(|window, event| {
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::CloseRequested { .. } => remember_settings_geometry(window),
+                    // Settings is destroyed on close: once its WebView is gone, trim caches.
+                    tauri::WindowEvent::Destroyed => schedule_working_set_trim(window.app_handle().clone()),
+                    _ => {}
+                }
+            }
             if window.label() == "tray-menu" {
                 if let tauri::WindowEvent::Focused(focused) = event {
                     tray::focus_changed(window.app_handle(), *focused);

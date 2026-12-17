@@ -29,7 +29,7 @@
         "enable": true,
         "scope": []
       },
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob: asset: http://asset.localhost whispera-image: http://whispera-image.localhost https://whispera-image.localhost whispera-wallpaper: http://whispera-wallpaper.localhost https://whispera-wallpaper.localhost; media-src 'self' blob: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:"
+      "csp": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob: asset: http://asset.localhost whispera-image: http://whispera-image.localhost https://whispera-image.localhost whispera-wallpaper: http://whispera-wallpaper.localhost https://whispera-wallpaper.localhost; media-src 'self' blob: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:"
     }
   },
   "bundle": {

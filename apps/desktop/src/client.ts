@@ -19,11 +19,40 @@ export type SttProfile = {
 export type SttProfileStatus = { id: string; hasKey: boolean };
 export type SttTestResult = { ok: boolean; status: number; latencyMs: number; message: string };
 export type GpuFailure = { device: string; driver: string; reason: string; at: number };
-export type Settings = { model: string; language: string; hotkey: string; color: string; pattern: "wave" | "stairs"; placement: "right" | "left" | "top" | "bottom"; autoCopy: boolean; autoPaste: boolean; soundTheme: string; sounds: boolean; recorderScale: number; dictationArtwork?: "original" | "metallic" | "realistic"; metallicColor?: string; metallicOriginal?: boolean; artworkColors?: Record<string, string>; appTheme?: string; appBackground?: string; appBackgroundImage?: string; appBackgroundDim?: number; trimSilence: boolean; watchdog: boolean; incrementalTranscription: boolean; microphone?: string; transcriptionEngine?: "groq" | "cloud" | "local"; localModel?: string; modelsDir?: string; activeSttProfile?: string; sttProfiles?: SttProfile[]; spokenFormatting?: boolean; autoStopSecs?: number };
+export type StorageUsage = {
+  recordingsBytes: number;
+  screenRecordingsBytes: number;
+  sharedBytes: number;
+  libraryBytes: number;
+  modelsBytes: number;
+  tempBytes: number;
+  totalBytes: number;
+};
+export type CleanSummary = {
+  recordingsRemoved: number;
+  historyRemoved: number;
+  screenRemoved: number;
+  sharedRemoved: number;
+  tempRemoved: number;
+  orphansRemoved: number;
+  freedBytes: number;
+};
+export type MemoryStats = {
+  processCount: number;
+  workingSetMb: number;
+  privateMb: number;
+  rustMb: number;
+  webviewMb: number;
+  openWindows: string[];
+  systemTotalMb: number;
+  systemAvailableMb: number;
+  lowMemory: boolean;
+};
+export type Settings = { model: string; language: string; hotkey: string; color: string; pattern: "wave" | "stairs"; placement: "right" | "left" | "top" | "bottom"; autoCopy: boolean; autoPaste: boolean; soundTheme: string; sounds: boolean; recorderScale: number; dictationArtwork?: "original" | "metallic" | "realistic"; metallicColor?: string; metallicOriginal?: boolean; artworkColors?: Record<string, string>; appTheme?: string; appBackground?: string; appBackgroundImage?: string; appBackgroundDim?: number; trimSilence: boolean; watchdog: boolean; incrementalTranscription: boolean; microphone?: string; transcriptionEngine?: "groq" | "cloud" | "local"; localModel?: string; modelsDir?: string; activeSttProfile?: string; sttProfiles?: SttProfile[]; spokenFormatting?: boolean; autoStopSecs?: number; lowMemoryMode?: boolean; smartPauseChunking?: boolean; dictationAudioRetentionHours?: number; dictationTextRetentionDays?: number; storageQuotaMb?: number };
 export type Rule = { id: string; source: string; target: string; enabled: boolean };
 export type Transcript = { id: string; timestamp: string; text: string };
 export type Snapshot = { settings: Settings; rules: Rule[]; history: Transcript[]; keyConfigured: boolean; logs: string[]; native: boolean };
-const defaults: Snapshot = { settings: { model: "whisper-large-v3-turbo", language: "es", hotkey: "|", color: "#000000", pattern: "wave", placement: "right", autoCopy: true, autoPaste: true, soundTheme: 'cristal', sounds: true, recorderScale: .85, dictationArtwork: "original", metallicColor: "#ffffff", metallicOriginal: true, artworkColors: {}, appTheme:DEFAULT_APP_THEME, appBackground:DEFAULT_APP_BACKGROUND, appBackgroundImage:BUNDLED_WALLPAPER, appBackgroundDim:74, trimSilence: true, watchdog: true, incrementalTranscription: true, microphone: "", transcriptionEngine: "groq", localModel: "parakeet-v3", modelsDir: "", activeSttProfile: "groq", sttProfiles: [], spokenFormatting: false, autoStopSecs: 0 }, rules: [], history: [], keyConfigured: false, logs: [], native: false };
+const defaults: Snapshot = { settings: { model: "whisper-large-v3-turbo", language: "es", hotkey: "|", color: "#000000", pattern: "wave", placement: "right", autoCopy: true, autoPaste: true, soundTheme: 'cristal', sounds: true, recorderScale: .85, dictationArtwork: "original", metallicColor: "#ffffff", metallicOriginal: true, artworkColors: {}, appTheme:DEFAULT_APP_THEME, appBackground:DEFAULT_APP_BACKGROUND, appBackgroundImage:BUNDLED_WALLPAPER, appBackgroundDim:74, trimSilence: true, watchdog: true, incrementalTranscription: true, microphone: "", transcriptionEngine: "groq", localModel: "parakeet-v3", modelsDir: "", activeSttProfile: "groq", sttProfiles: [], spokenFormatting: false, autoStopSecs: 0, lowMemoryMode: false, smartPauseChunking: true, dictationAudioRetentionHours: 48, dictationTextRetentionDays: 30, storageQuotaMb: 2048 }, rules: [], history: [], keyConfigured: false, logs: [], native: false };
 let preview: Snapshot = structuredClone(defaults);
 try {
   const stored=localStorage.getItem("whispera-v2-preview");
@@ -96,4 +125,24 @@ export async function gpuHealthStatus(): Promise<GpuFailure[]> {
 export async function gpuHealthReset(): Promise<void> {
   if (!native) return;
   await invoke("gpu_health_reset");
+}
+export async function storageUsage(): Promise<StorageUsage | null> {
+  if (!native) return null;
+  const res = await invoke<StorageUsage>("storage_usage");
+  return res ?? null;
+}
+export async function storageCleanNow(): Promise<CleanSummary | null> {
+  if (!native) return null;
+  const res = await invoke<CleanSummary>("storage_clean_now");
+  return res ?? null;
+}
+export async function memoryStats(): Promise<MemoryStats | null> {
+  if (!native) return null;
+  const res = await invoke<MemoryStats>("memory_stats");
+  return res ?? null;
+}
+export async function memoryReleaseIdle(): Promise<MemoryStats | null> {
+  if (!native) return null;
+  const res = await invoke<MemoryStats>("memory_release_idle");
+  return res ?? null;
 }

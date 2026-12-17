@@ -10,7 +10,9 @@
 .library-summary { display: flex; justify-content: space-between; gap: 12px; min-height: 38px; align-items: center; color: var(--muted-foreground); font-size: 12px; }
 .library-summary [role=status] { color: #abc9b7; }
 .library-list { padding: 0; margin: 0; list-style: none; }
-.library-item { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.library-item { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--border); content-visibility: auto; contain-intrinsic-size: auto 76px; }
+.library-censored-text { letter-spacing: 0.16em; color: var(--muted-foreground); user-select: none; }
+.library-secret-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 550; color: #f5c27a; background: rgba(245, 158, 11, 0.14); }
 .library-thumb { width: 52px; height: 48px; display: grid; place-items: center; border-radius: 6px; overflow: hidden; background: #ffffff06; color: #b8c4bc; }
 .library-kind-link { color: #a8c9dc; }
 .library-kind-video { color: #d1b994; }

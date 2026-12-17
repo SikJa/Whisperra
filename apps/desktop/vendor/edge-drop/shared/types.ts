@@ -71,6 +71,10 @@ export interface ClipboardItem {
   hitCount: number
   /** Pinned items never scroll off and survive app restarts. */
   pinned: boolean
+  /** Automatically or manually censored sensitive content (API key, password, token). */
+  sensitive?: boolean
+  /** Human-readable category label for a censored item (e.g. "Clave API", "Contraseña"). */
+  secretLabel?: string
 }
 
 /**

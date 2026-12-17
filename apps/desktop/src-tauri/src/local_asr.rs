@@ -13,7 +13,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, Once, OnceLock, RwLock,
     },
     time::{Duration, Instant},
@@ -262,6 +262,24 @@ fn language_for(
     None
 }
 
+/// Ranges decoded for one take. A windowed model splits long audio at natural pauses
+/// (`smart_pause_chunking`) or into near-equal fixed windows; others get one range.
+fn chunk_plan(
+    pcm: &[f32],
+    chunk: usize,
+    windowed: bool,
+    smart_pause_chunking: bool,
+) -> Vec<std::ops::Range<usize>> {
+    if windowed && smart_pause_chunking && pcm.len() > chunk {
+        crate::pause_segmenter::split_at_pauses(pcm, chunk)
+            .into_iter()
+            .map(|(start, end)| start..end)
+            .collect()
+    } else {
+        chunk_ranges(pcm.len(), chunk)
+    }
+}
+
 /// Splits `len` samples into near-equal windows of at most `max` samples, so
 /// a take just over the window does not end in a tiny tail chunk (which
 /// models tend to fill with invented words).
@@ -399,6 +417,19 @@ static WARMED_MODELS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static CUSTOM_MODELS_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 const IDLE_UNLOAD: Duration = Duration::from_secs(600);
 const DETECTOR_IDLE_UNLOAD: Duration = Duration::from_secs(120);
+/// Light mode or low RAM: the model and Silero VAD leave RAM after 45 s without use.
+const LEAN_IDLE_UNLOAD: Duration = Duration::from_secs(45);
+/// After a transcription in Light mode or critical RAM the model is dropped once this
+/// passes without another use (back-to-back tail chunks of one take reuse it).
+const UNLOAD_AFTER_USE_GRACE: Duration = Duration::from_secs(3);
+/// A speculative preload is skipped when the model file needs more than this share of
+/// the free RAM.
+const PRELOAD_MAX_SHARE_PERCENT: u64 = 65;
+/// User's Light mode (`settings.low_memory_mode`), mirrored by `memory_guard`.
+static LOW_MEMORY_MODE: AtomicBool = AtomicBool::new(false);
+/// Bumped on every model use, so a pending release can tell it was used again.
+static USE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static LAST_PRELOAD_NOTE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 const COHERE_MAX_CHUNK_MS: i64 = 35_000;
 
 fn warmed_models() -> &'static Mutex<HashSet<String>> {
@@ -406,9 +437,133 @@ fn warmed_models() -> &'static Mutex<HashSet<String>> {
 }
 
 fn touch_last_used() {
+    USE_GENERATION.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut last) = LAST_USED.lock() {
         *last = Some(Instant::now());
     }
+}
+
+pub fn set_low_memory_mode(enabled: bool) {
+    LOW_MEMORY_MODE.store(enabled, Ordering::SeqCst);
+}
+
+fn lean_now() -> bool {
+    LOW_MEMORY_MODE.load(Ordering::SeqCst) || crate::memory_guard::is_low_memory()
+}
+
+/// How long the loaded model may stay idle: 10 min normally, 45 s in Light mode or low RAM.
+fn idle_unload_after(lean: bool) -> Duration {
+    if lean { LEAN_IDLE_UNLOAD } else { IDLE_UNLOAD }
+}
+
+fn detector_idle_unload_after(lean: bool) -> Duration {
+    if lean { LEAN_IDLE_UNLOAD } else { DETECTOR_IDLE_UNLOAD }
+}
+
+/// Whether the model should leave RAM as soon as a transcription ends.
+fn unload_after_use(low_memory_mode: bool, available_mb: Option<u64>) -> bool {
+    low_memory_mode || available_mb.is_some_and(|mb| mb < crate::memory_guard::CRITICAL_AVAILABLE_MB)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreloadDecision {
+    Load,
+    SkipLightMode,
+    SkipLowMemory,
+    SkipTooLarge { model_mb: u64, available_mb: u64 },
+}
+
+/// A preload the user triggered (a dictation starting) always loads: the take needs the
+/// model anyway and loading while they speak hides the latency. A speculative one (after
+/// saving settings) never competes with the rest of the system for scarce RAM.
+fn preload_decision(
+    speculative: bool,
+    low_memory_mode: bool,
+    low_memory: bool,
+    model_bytes: Option<u64>,
+    available_mb: Option<u64>,
+) -> PreloadDecision {
+    if !speculative {
+        return PreloadDecision::Load;
+    }
+    if low_memory_mode {
+        return PreloadDecision::SkipLightMode;
+    }
+    if low_memory {
+        return PreloadDecision::SkipLowMemory;
+    }
+    if let (Some(bytes), Some(available_mb)) = (model_bytes, available_mb) {
+        let model_mb = bytes.div_ceil(1_048_576);
+        if model_mb.saturating_mul(100) > available_mb.saturating_mul(PRELOAD_MAX_SHARE_PERCENT) {
+            return PreloadDecision::SkipTooLarge { model_mb, available_mb };
+        }
+    }
+    PreloadDecision::Load
+}
+
+impl PreloadDecision {
+    fn message(self) -> Option<String> {
+        match self {
+            Self::Load => None,
+            Self::SkipLightMode => Some("Modelo local: no se precarga en segundo plano (Modo Liviano). Se cargará al dictar.".into()),
+            Self::SkipLowMemory => Some("Modelo local: no se precarga en segundo plano porque la RAM libre es baja. Se cargará al dictar.".into()),
+            Self::SkipTooLarge { model_mb, available_mb } => Some(format!(
+                "Modelo local: no se precarga en segundo plano ({model_mb} MB del modelo superan el {PRELOAD_MAX_SHARE_PERCENT}% de los {available_mb} MB de RAM libre). Se cargará al dictar."
+            )),
+        }
+    }
+}
+
+/// Logs a skipped preload once, not on every settings save.
+fn note_preload_skip(message: &str) {
+    let mut last = LAST_PRELOAD_NOTE.lock().unwrap_or_else(|e| e.into_inner());
+    let repeated = last
+        .as_ref()
+        .is_some_and(|(text, at)| text == message && at.elapsed() < Duration::from_secs(600));
+    if !repeated {
+        *last = Some((message.to_owned(), Instant::now()));
+        drop(last);
+        crate::memory_guard::note(message);
+    }
+}
+
+/// Drops the loaded model unless a transcription or a load holds it right now.
+fn release_model_if_idle() -> bool {
+    if LOADING.load(Ordering::SeqCst) {
+        return false;
+    }
+    let Ok(mut current) = LOADED.try_lock() else { return false; };
+    if current.is_none() {
+        return false;
+    }
+    *current = None;
+    publish_loaded(&current);
+    true
+}
+
+/// Releases the local model and Silero VAD if no transcription is using them. Never
+/// waits: a dictation holding either one keeps it. Returns whether anything was freed.
+pub fn release_if_idle() -> bool {
+    let model = release_model_if_idle();
+    let detector = DETECTOR.try_lock().is_ok_and(|mut detector| detector.take().is_some());
+    model || detector
+}
+
+/// Light mode or critical RAM: drop the model shortly after this transcription unless it
+/// is used again first (the next chunk of the same take, or a new take that started).
+fn schedule_unload_after_use() {
+    let generation = USE_GENERATION.load(Ordering::SeqCst);
+    let _ = std::thread::Builder::new()
+        .name("whispera-asr-release".into())
+        .spawn(move || {
+            std::thread::sleep(UNLOAD_AFTER_USE_GRACE);
+            if USE_GENERATION.load(Ordering::SeqCst) != generation || crate::memory_guard::take_in_progress() {
+                return;
+            }
+            if release_model_if_idle() {
+                crate::lifecycle::record("Local model unloaded after transcription (Light mode or critical RAM)");
+            }
+        });
 }
 
 fn touch_detector_used() {
@@ -418,7 +573,8 @@ fn touch_detector_used() {
 }
 
 /// Releases the loaded model after 10 minutes without local dictations and
-/// the Silero VAD session after 2 minutes without speech checks.
+/// the Silero VAD session after 2 minutes without speech checks; both after 45 s
+/// in Light mode or when Windows is short of RAM.
 /// The next shortcut press reloads them off the critical path or lazily.
 fn ensure_idle_reaper() {
     static REAPER: Once = Once::new();
@@ -426,12 +582,15 @@ fn ensure_idle_reaper() {
         let _ = std::thread::Builder::new()
             .name("whispera-asr-idle".into())
             .spawn(|| loop {
-                std::thread::sleep(Duration::from_secs(30));
+                std::thread::sleep(Duration::from_secs(15));
+                let holding = LAST_USED.lock().ok().and_then(|last| *last).is_some()
+                    || DETECTOR_LAST_USED.lock().ok().and_then(|last| *last).is_some();
+                let lean = holding && lean_now();
                 let model_stale = LAST_USED
                     .lock()
                     .ok()
                     .and_then(|last| *last)
-                    .is_some_and(|at| at.elapsed() >= IDLE_UNLOAD);
+                    .is_some_and(|at| at.elapsed() >= idle_unload_after(lean));
                 if model_stale {
                     if let Ok(mut current) = LOADED.try_lock() {
                         if current.is_some() {
@@ -444,7 +603,7 @@ fn ensure_idle_reaper() {
                     .lock()
                     .ok()
                     .and_then(|last| *last)
-                    .is_some_and(|at| at.elapsed() >= DETECTOR_IDLE_UNLOAD);
+                    .is_some_and(|at| at.elapsed() >= detector_idle_unload_after(lean));
                 if detector_stale {
                     if let Ok(mut detector) = DETECTOR.try_lock() {
                         if detector.is_some() {
@@ -1182,9 +1341,30 @@ fn vulkan_available() -> bool {
 }
 
 /// Warms the model off the dictation path; errors surface when transcribing.
+/// A speculative preload (not part of a dictation starting) is skipped in Light mode,
+/// under low RAM, or when the model would take more than 65% of the free RAM.
 pub fn preload(settings: &Settings) {
     if settings.transcription_engine != "local" {
         return;
+    }
+    // A dictation starting holds the engine gate: decide that first, without disk access.
+    let speculative = !crate::memory_guard::dictation_requested();
+    if speculative {
+        let model_bytes = resolve_installed_model(&settings.local_model)
+            .ok()
+            .and_then(|model| std::fs::metadata(&model.path).ok())
+            .map(|metadata| metadata.len());
+        let decision = preload_decision(
+            true,
+            settings.low_memory_mode || LOW_MEMORY_MODE.load(Ordering::SeqCst),
+            crate::memory_guard::is_low_memory(),
+            model_bytes,
+            crate::memory_guard::available_mb(),
+        );
+        if let Some(message) = decision.message() {
+            note_preload_skip(&message);
+            return;
+        }
     }
     let id = settings.local_model.clone();
     std::thread::spawn(move || {
@@ -1344,20 +1524,14 @@ pub fn transcribe_bytes(
     {
         limit = COHERE_MAX_CHUNK_MS;
     }
-    // Models with a window (Whisper: 30 s, Cohere: 35 s) split at natural pauses so words are never cut in half.
+    // Models with a window (Whisper: 30 s, Cohere: 35 s) split at natural pauses so words
+    // are never cut in half, unless the user chose fixed windows (`smart_pause_chunking`).
     let chunk = if limit > 0 {
         (limit as usize * 16).max(16_000)
     } else {
         pcm.len()
     };
-    let ranges: Vec<std::ops::Range<usize>> = if limit > 0 && pcm.len() > chunk {
-        crate::pause_segmenter::split_at_pauses(&pcm, chunk)
-            .into_iter()
-            .map(|(s, e)| s..e)
-            .collect()
-    } else {
-        chunk_ranges(pcm.len(), chunk)
-    };
+    let ranges = chunk_plan(&pcm, chunk, limit > 0, settings.smart_pause_chunking);
     let mut texts = vec![];
     for range in ranges {
         let part = &pcm[range];
@@ -1401,6 +1575,13 @@ pub fn transcribe_bytes(
         }
     }
     touch_last_used();
+    drop(current);
+    if unload_after_use(
+        settings.low_memory_mode || LOW_MEMORY_MODE.load(Ordering::SeqCst),
+        crate::memory_guard::available_mb(),
+    ) {
+        schedule_unload_after_use();
+    }
     let vocab = dictionary_vocabulary(rules);
     let joined = crate::local_cleanup::clean_transcript(
         &texts.join(" "),
@@ -2306,6 +2487,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn smart_pause_chunking_cuts_at_the_pause_and_fixed_windows_do_not() {
+        // 60 s of a voice-like tone with one clear 1.2 s pause around 20 s, 30 s window.
+        let rate = 16_000usize;
+        let mut pcm: Vec<f32> = (0..60 * rate)
+            .map(|i| (i as f32 * 0.08).sin() * 0.35)
+            .collect();
+        for sample in &mut pcm[20 * rate..(21 * rate + rate / 5)] {
+            *sample = 0.0;
+        }
+        let chunk = 30 * rate;
+        let smart = chunk_plan(&pcm, chunk, true, true);
+        let fixed = chunk_plan(&pcm, chunk, true, false);
+        let expected_smart: Vec<_> = crate::pause_segmenter::split_at_pauses(&pcm, chunk)
+            .into_iter()
+            .map(|(start, end)| start..end)
+            .collect();
+        assert_eq!(smart, expected_smart);
+        assert_eq!(fixed, chunk_ranges(pcm.len(), chunk));
+        assert_eq!(fixed, vec![0..chunk, chunk..pcm.len()]);
+        assert_ne!(smart, fixed, "the pause-aware plan must cut inside the silence");
+        let first_cut = smart[0].end;
+        assert!((20 * rate..=21 * rate + rate / 5).contains(&first_cut), "cut at {first_cut}");
+        for plan in [&smart, &fixed] {
+            assert_eq!(plan.first().unwrap().start, 0);
+            assert_eq!(plan.last().unwrap().end, pcm.len());
+            assert!(plan.windows(2).all(|w| w[0].end == w[1].start));
+            assert!(plan.iter().all(|r| r.len() <= chunk));
+        }
+        // Unwindowed models and short takes decode in one piece either way.
+        assert_eq!(chunk_plan(&pcm, pcm.len(), false, true), vec![0..pcm.len()]);
+        assert_eq!(chunk_plan(&pcm[..rate], chunk, true, true), vec![0..rate]);
+    }
+
+    #[test]
+    fn light_mode_unloads_sooner_and_right_after_use() {
+        assert_eq!(idle_unload_after(false), Duration::from_secs(600));
+        assert_eq!(idle_unload_after(true), Duration::from_secs(45));
+        assert_eq!(detector_idle_unload_after(false), Duration::from_secs(120));
+        assert_eq!(detector_idle_unload_after(true), Duration::from_secs(45));
+        assert!(unload_after_use(true, Some(12_000)));
+        assert!(unload_after_use(false, Some(1_535)), "critical free RAM");
+        assert!(!unload_after_use(false, Some(1_536)));
+        assert!(!unload_after_use(false, None));
+    }
+
+    #[test]
+    fn speculative_preload_respects_light_mode_and_free_ram() {
+        let gb = 1_073_741_824u64;
+        // A dictation the user started always loads.
+        assert_eq!(preload_decision(false, true, true, Some(8 * gb), Some(512)), PreloadDecision::Load);
+        assert_eq!(preload_decision(true, false, false, Some(gb), Some(8_000)), PreloadDecision::Load);
+        assert_eq!(preload_decision(true, true, false, Some(gb), Some(8_000)), PreloadDecision::SkipLightMode);
+        assert_eq!(preload_decision(true, false, true, Some(gb), Some(8_000)), PreloadDecision::SkipLowMemory);
+        // 1.6 GB model with 2.4 GB free: 67% > 65%.
+        assert_eq!(
+            preload_decision(true, false, false, Some(1_600 * 1_048_576), Some(2_400)),
+            PreloadDecision::SkipTooLarge { model_mb: 1_600, available_mb: 2_400 }
+        );
+        assert_eq!(preload_decision(true, false, false, Some(1_500 * 1_048_576), Some(2_400)), PreloadDecision::Load);
+        // Unknown size or free RAM does not block.
+        assert_eq!(preload_decision(true, false, false, None, Some(100)), PreloadDecision::Load);
+        assert!(PreloadDecision::SkipTooLarge { model_mb: 1_600, available_mb: 2_400 }.message().unwrap().contains("65%"));
+        assert!(PreloadDecision::Load.message().is_none());
     }
 
     #[test]

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
-import { Scissors, ClipboardList, Copy, File, FolderOpen, Image, Link, Pencil, Pin, PinOff, RefreshCw, Search, Trash2, Type, Video } from 'lucide-react';
+import { Scissors, ClipboardList, Copy, Eye, EyeOff, File, FolderOpen, Image, Link, Pencil, Pin, PinOff, RefreshCw, Search, Shield, ShieldAlert, Trash2, Type, Video } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { native } from './client';
 
-type LibraryImage = { imageId: string; width?: number; height?: number };
+type LibraryImage = { imageId: string; thumb?: string; width?: number; height?: number };
 type LibraryItem = {
-  id: string; capturedAt: number; pinned: boolean;
-  data: { kind: string; text?: string; imageId?: string; images?: LibraryImage[]; paths?: string[]; entries?: { name: string }[] };
+  id: string; capturedAt: number; pinned: boolean; sensitive?: boolean; secretLabel?: string;
+  data: { kind: string; text?: string; imageId?: string; thumb?: string; images?: LibraryImage[]; paths?: string[]; entries?: { name: string }[] };
 };
 type LibraryState = { items?: LibraryItem[]; revision?: string; unchanged?: boolean };
 type Kind = 'text' | 'link' | 'image' | 'video' | 'files';
@@ -31,9 +31,11 @@ function labelOf(item: LibraryItem) {
     || item.data.paths?.map(basename).join(', ') || (item.data.imageId ? basename(item.data.imageId) : '')
     || (item.data.images ? `${item.data.images.length} imágenes` : 'Elemento');
 }
-function Thumbnail({ path }: { path: string }) {
+function Thumbnail({ path, thumb, blurred = false }: { path: string; thumb?: string; blurred?: boolean }) {
+  const [fallback, setFallback] = useState(false);
   const [failed, setFailed] = useState(false);
-  return failed ? <Image size={22}/> : <img src={convertFileSrc(path, 'whispera-image')} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)}/>;
+  const src = !fallback && thumb ? convertFileSrc(thumb, 'whispera-image') : convertFileSrc(path, 'whispera-image');
+  return failed ? <Image size={22}/> : <img src={src} alt="" loading="lazy" decoding="async" draggable={false} style={blurred ? { filter: 'blur(10px)' } : undefined} onError={() => { if (!fallback && thumb) setFallback(true); else setFailed(true); }}/>;
 }
 
 export default function LibraryBrowser() {
@@ -47,6 +49,7 @@ export default function LibraryBrowser() {
   const [filter, setFilter] = useState<'all' | Kind>('all');
   const [limit, setLimit] = useState(50);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const mounted = useRef(false);
   const revision = useRef<string | null>(null);
   const sequence = useRef(0);
@@ -108,21 +111,25 @@ export default function LibraryBrowser() {
       if (mounted.current) setBusy(false);
     }
   };
-  const action = (item: LibraryItem, name: 'copy' | 'pin' | 'delete' | 'reveal') => void run(
-    () => invoke('library_action', { action: name, id: item.id, value: name === 'pin' ? !item.pinned : null }),
-    name === 'copy' ? 'Copiado.' : name === 'pin' ? (item.pinned ? 'Elemento desfijado.' : 'Elemento fijado.') : name === 'delete' ? 'Eliminado del historial.' : 'Ubicación abierta.',
-    name === 'pin' || name === 'delete',
+  const action = (item: LibraryItem, name: 'copy' | 'pin' | 'censor' | 'delete' | 'reveal') => void run(
+    () => invoke('library_action', { action: name, id: item.id, value: name === 'pin' ? !item.pinned : name === 'censor' ? !item.sensitive : null }),
+    name === 'copy' ? 'Copiado.' : name === 'pin' ? (item.pinned ? 'Elemento desfijado.' : 'Elemento fijado.') : name === 'censor' ? (item.sensitive ? 'Censura quitada.' : 'Elemento censurado.') : name === 'delete' ? 'Eliminado del historial.' : 'Ubicación abierta.',
+    name === 'pin' || name === 'censor' || name === 'delete',
   );
+  const sensitiveCount = useMemo(() => items.filter(i => i.sensitive && !i.pinned).length, [items]);
   const visible = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     return items.filter(item => (filter === 'all' || kindOf(item) === filter)
-      && (!term || [labelOf(item), ...(item.data.paths || []), item.data.imageId || '', ...(item.data.images?.map(image => image.imageId) || [])].join('\n').toLocaleLowerCase().includes(term)))
+      && (!term || (item.sensitive
+        ? (item.secretLabel || 'censurado').toLocaleLowerCase().includes(term)
+        : [labelOf(item), ...(item.data.paths || []), item.data.imageId || '', ...(item.data.images?.map(image => image.imageId) || [])].join('\n').toLocaleLowerCase().includes(term))))
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.capturedAt - a.capturedAt);
   }, [items, query, filter]);
   return <div className="library-browser" aria-busy={loading || busy}>
     <div className="library-toolbar">
       <label className="library-search"><Search size={16}/><input type="search" aria-label="Buscar en biblioteca" placeholder="Buscar en biblioteca" value={query} onChange={event => { setQuery(event.target.value); setLimit(50); }}/></label>
       <button className="library-icon" title="Actualizar biblioteca" aria-label="Actualizar biblioteca" disabled={!native || busy || loading} onClick={() => void refresh(true)}><RefreshCw size={16}/></button>
+      {sensitiveCount > 0 && <button disabled={!native || busy} onClick={() => void run(() => invoke('library_action', { action: 'purge-secrets', id: null, value: null }), 'Elementos censurados eliminados.', true)}><ShieldAlert size={15}/>Borrar censurados ({sensitiveCount})</button>}
       <button disabled={!native || busy} onClick={() => void run(() => invoke('library_toggle'), 'Estante alternado.')}><ClipboardList size={16}/>Abrir estante</button>
     </div>
     <div className="library-filters" role="group" aria-label="Tipo de elemento">
@@ -137,12 +144,26 @@ export default function LibraryBrowser() {
       {visible.slice(0, limit).map(item => {
         const kind = kindOf(item), Icon = icons[kind];
         const imagePath = item.data.imageId || item.data.images?.[0]?.imageId;
+        const thumbPath = item.data.thumb || item.data.images?.[0]?.thumb;
         const hasFile = Boolean(imagePath || item.data.paths?.length);
         const date = new Date(item.capturedAt);
-        return <li className="library-item" key={item.id} data-library-id={item.id}>
-          <div className={`library-thumb library-kind-${kind}`}>{imagePath ? <Thumbnail key={imagePath} path={imagePath}/> : <Icon size={22}/>}</div>
-          <div className="library-item-copy"><p title={labelOf(item)}>{labelOf(item)}</p><small>{item.pinned && <Pin size={12} aria-label="Fijado"/>}{filters.find(option => option.value === kind)?.label}{!Number.isNaN(date.getTime()) && <time dateTime={date.toISOString()}>{date.toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}</time>}</small></div>
+        const censored = Boolean(item.sensitive) && !revealedIds[item.id];
+        return <li className="library-item" key={item.id} data-library-id={item.id} data-sensitive={Boolean(item.sensitive)}>
+          <div className={`library-thumb library-kind-${kind}`}>{imagePath ? <Thumbnail key={imagePath} path={imagePath} thumb={thumbPath} blurred={censored}/> : censored ? <Shield size={20}/> : <Icon size={22}/>}</div>
+          <div className="library-item-copy">
+            {censored
+              ? <p className="library-censored-text" aria-label="Contenido censurado">••••••••••••••</p>
+              : <p title={labelOf(item)}>{labelOf(item)}</p>}
+            <small>
+              {item.pinned && <Pin size={12} aria-label="Fijado"/>}
+              {item.sensitive && <span className="library-secret-pill"><Shield size={11}/>{item.secretLabel || 'Censurado'}</span>}
+              {filters.find(option => option.value === kind)?.label}
+              {!Number.isNaN(date.getTime()) && <time dateTime={date.toISOString()}>{date.toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}</time>}
+            </small>
+          </div>
           <div className="library-item-actions">
+            {item.sensitive && <button className="library-icon" title={censored ? 'Revelar temporalmente' : 'Ocultar de nuevo'} aria-label={censored ? 'Revelar temporalmente' : 'Ocultar de nuevo'} disabled={busy} onClick={() => setRevealedIds(prev => ({ ...prev, [item.id]: !prev[item.id] }))}>{censored ? <Eye size={16}/> : <EyeOff size={16}/>}</button>}
+            <button className="library-icon" title={item.sensitive ? 'Quitar censura' : 'Censurar'} aria-label={item.sensitive ? 'Quitar censura' : 'Censurar'} aria-pressed={Boolean(item.sensitive)} disabled={busy} onClick={() => action(item, 'censor')}><Shield size={16}/></button>
             <button className="library-icon" title="Copiar" aria-label="Copiar" disabled={busy} onClick={() => action(item, 'copy')}><Copy size={16}/></button>
             <button className="library-icon" title={item.pinned ? 'Desfijar' : 'Fijar'} aria-label={item.pinned ? 'Desfijar' : 'Fijar'} aria-pressed={item.pinned} disabled={busy} onClick={() => action(item, 'pin')}>{item.pinned ? <PinOff size={16}/> : <Pin size={16}/>}</button>
             {(kind === 'image' || item.data.paths?.some(path => /\.(png|jpe?g|webp)$/i.test(path))) && <button className="library-icon" title="Editar imagen" aria-label="Editar imagen" disabled={busy} onClick={() => void run(() => invoke('library_media_open', { id: item.id, mode: 'canvas' }), 'Editor abierto.')}><Pencil size={16}/></button>}

@@ -1,3 +1,6 @@
+#[path = "clipboard_secrets.rs"]
+pub(crate) mod clipboard_secrets;
+
 use crate::{paste, storage::Store};
 use serde_json::{json, Value};
 use std::{
@@ -237,7 +240,7 @@ fn validate_preferences(patch: &Value) -> Result<(), String> {
             return Err("Color de fondo invalido".into());
         }
     }
-    for name in ["captureGlobal","incognito","clearUnpinnedOnRestart","transcribeVideo","videoTranscriptAttachment","hoverActivation"] {
+    for name in ["captureGlobal","incognito","clearUnpinnedOnRestart","transcribeVideo","videoTranscriptAttachment","hoverActivation","censorSecrets","skipSecrets"] {
         if object.get(name).is_some_and(|v|!v.is_boolean()) { return Err(format!("Opcion invalida: {name}")); }
     }
     for (name,min,max) in [("historyLimit",10,1000),("autoDeleteHours",0,8760)] {
@@ -322,6 +325,14 @@ fn retain_items(items: &mut Vec<Value>, config: &Value) {
     });
 }
 fn add(store: &Store, data: Value) -> Result<(), String> {
+    add_with_sensitivity(store, data, false, None)
+}
+fn add_with_sensitivity(
+    store: &Store,
+    data: Value,
+    sensitive: bool,
+    secret_label: Option<&str>,
+) -> Result<(), String> {
     let mut items = rows(store)?;
     if let Some(index) = items.iter().position(|i| {
         i["data"] == data
@@ -333,11 +344,30 @@ fn add(store: &Store, data: Value) -> Result<(), String> {
         item["data"] = data;
         item["capturedAt"] = json!(chrono::Utc::now().timestamp_millis());
         item["hitCount"] = json!(item["hitCount"].as_u64().unwrap_or(0).saturating_add(1));
+        if sensitive {
+            item["sensitive"] = json!(true);
+            if let Some(label) = secret_label {
+                item["secretLabel"] = json!(label);
+            }
+        }
         items.insert(0, item);
         save(store, items)?;
         return Ok(());
     }
-    items.insert(0, json!({"id":uuid::Uuid::new_v4().to_string(),"data":data,"capturedAt":chrono::Utc::now().timestamp_millis(),"hitCount":1,"pinned":false}));
+    let mut entry = json!({
+        "id": uuid::Uuid::new_v4().to_string(),
+        "data": data,
+        "capturedAt": chrono::Utc::now().timestamp_millis(),
+        "hitCount": 1,
+        "pinned": false
+    });
+    if sensitive {
+        entry["sensitive"] = json!(true);
+        if let Some(label) = secret_label {
+            entry["secretLabel"] = json!(label);
+        }
+    }
+    items.insert(0, entry);
     save(store, items)?;
     Ok(())
 }
@@ -465,6 +495,27 @@ fn image_data(app: &tauri::AppHandle, image: tauri::image::Image<'_>) -> Result<
     )
 }
 #[cfg(windows)]
+fn clipboard_excluded_by_app() -> bool {
+    if clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing")
+        .is_some_and(|format| clipboard_win::is_format_avail(format.get()))
+    {
+        return true;
+    }
+    // Password managers and private browsers also set `CanIncludeInClipboardHistory` = 0 (DWORD).
+    if let Some(format) = clipboard_win::register_format("CanIncludeInClipboardHistory") {
+        if clipboard_win::is_format_avail(format.get()) {
+            if let Ok(buf) = clipboard_win::get_clipboard::<Vec<u8>, _>(
+                clipboard_win::formats::RawData(format.get()),
+            ) {
+                if buf.len() >= 4 && u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) == 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+#[cfg(windows)]
 fn collect(app: &tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<Library>();
     let _guard = GATE.lock().map_err(|_| "Biblioteca ocupada")?;
@@ -473,12 +524,13 @@ fn collect(app: &tauri::AppHandle) -> Result<(), String> {
     if sequence == *state.sequence.lock().map_err(|_| "Biblioteca ocupada")? {
         return Ok(());
     }
-    if clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing")
-        .is_some_and(|format| clipboard_win::is_format_avail(format.get()))
-    {
+    if clipboard_excluded_by_app() {
         *state.sequence.lock().map_err(|_| "Biblioteca ocupada")? = sequence;
         return Ok(());
     }
+    let config = settings(&store).unwrap_or(Value::Null);
+    let censor_secrets = config["censorSecrets"].as_bool().unwrap_or(true);
+    let skip_secrets = config["skipSecrets"].as_bool().unwrap_or(false);
     let mut changed = false;
     let paths: Result<Vec<String>, _> =
         clipboard_win::get_clipboard(clipboard_win::formats::FileList);
@@ -496,11 +548,22 @@ fn collect(app: &tauri::AppHandle) -> Result<(), String> {
         add(&store, image_data(app, image)?)?;
         changed = true;
     } else if let Ok(text) = app.clipboard().read_text() {
-        let secret = text.trim().starts_with("gsk_") || text.trim().starts_with("sk-proj-");
-        if !secret && !text.is_empty() && text.len() <= 262144 {
-            let is_url = text.starts_with("https://") || text.starts_with("http://");
-            add(&store, json!({"kind":"text","text":text,"isUrl":is_url}))?;
-            changed = true;
+        if !text.is_empty() && text.len() <= 262144 {
+            let detected = clipboard_secrets::detect(&text);
+            if detected.is_some() && skip_secrets {
+                // User chose not to record detected credentials at all.
+            } else {
+                let is_url = text.starts_with("https://") || text.starts_with("http://");
+                let sensitive = detected.is_some() && censor_secrets;
+                let label = detected.map(clipboard_secrets::SecretKind::label_es);
+                add_with_sensitivity(
+                    &store,
+                    json!({"kind":"text","text":text,"isUrl":is_url}),
+                    sensitive,
+                    label,
+                )?;
+                changed = true;
+            }
         }
     } else {
         // Cut/Copy owners can still hold OpenClipboard during the notification.
@@ -619,12 +682,12 @@ pub fn start(app: &tauri::AppHandle) {
         }
     }
     #[cfg(windows)]
-    let clipboard_events=app.get_webview_window("main").map(|w|crate::clipboard_events::subscribe(&w));
+    let clipboard_events = Some(crate::clipboard_events::subscribe_native());
     #[cfg(windows)]
     watch_edge(app.clone());
-    if settings(&store).ok().is_none_or(|c| c["captureGlobal"] != false) {
-        prewarm(app);
-    }
+    // Do NOT prewarm a full-monitor transparent WebView2 at startup: it alone allocates
+    // ~100-150 MB of Chromium renderer + GPU buffers even if the user never opens the shelf.
+    // The shelf builds on demand on first toggle and tears down after inactivity.
     let app = app.clone();
     std::thread::spawn(move || {
         let mut maintenance=std::time::Instant::now()-Duration::from_secs(3600);
@@ -759,7 +822,7 @@ pub async fn library_state(
         let final_rev = format!("r{}-{}", current_revision(), usize::from(startup));
         allow_video_sources(&app, &items);
         let open_requested = window.label() == "library" && app.state::<Library>().is_open_requested();
-        if open_requested {
+        if open_requested || window.label() == "main" {
             crate::library_media::attach_thumbnails(&app, &mut items);
         }
         if !config.is_object() {
@@ -897,6 +960,18 @@ pub async fn library_action(
     }
     match action.as_str(){
       "pin"=>{let i=index.ok_or("Elemento inexistente")?;items[i]["pinned"]=json!(value.as_bool().unwrap_or(false));},
+      "censor"=>{
+        let i=index.ok_or("Elemento inexistente")?;
+        let current=items[i]["sensitive"].as_bool().unwrap_or(false);
+        let next=value.as_bool().unwrap_or(!current);
+        items[i]["sensitive"]=json!(next);
+        if next && items[i]["secretLabel"].as_str().is_none_or(|s| s.is_empty()) {
+            items[i]["secretLabel"]=json!("Censurado");
+        }
+      },
+      "purge-secrets"=>{
+        items.retain(|i| i["pinned"].as_bool().unwrap_or(false) || !i["sensitive"].as_bool().unwrap_or(false));
+      },
       "delete"=>{if let Some(i)=index{items.remove(i);}},
       "delete-batch"=>{
         let ids: HashSet<&str> = value.as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect();
@@ -1234,16 +1309,65 @@ pub async fn library_toggle(app: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
 }
+/// Removes unreferenced images in `library-images` and stale preview thumbnails.
+/// Returns `(files_removed, bytes_freed)`.
+pub(crate) fn prune_orphans_now(app: &tauri::AppHandle) -> (usize, u64) {
+    let Ok(_guard) = GATE.lock() else {
+        return (0, 0);
+    };
+    let store = app.state::<Store>();
+    let Ok(items) = rows(&store).and_then(|items| save(&store, items)) else {
+        return (0, 0);
+    };
+    let previews_before = app
+        .path()
+        .app_cache_dir()
+        .ok()
+        .map(|d| crate::retention::temp_sweep::dir_size_bytes(&d.join("media-previews")))
+        .unwrap_or(0);
+    crate::library_media::prune_previews(&items);
+    let previews_after = app
+        .path()
+        .app_cache_dir()
+        .ok()
+        .map(|d| crate::retention::temp_sweep::dir_size_bytes(&d.join("media-previews")))
+        .unwrap_or(0);
+    let mut removed = 0usize;
+    let mut freed = previews_before.saturating_sub(previews_after);
+    if let Ok(root) = app.path().app_data_dir() {
+        let directory = root.join("library-images");
+        let used: HashSet<PathBuf> = items.iter().flat_map(|i| paths(&i["data"])).collect();
+        if let Some(entries) = is_managed_directory(&directory)
+            .then(|| fs::read_dir(&directory).ok())
+            .flatten()
+        {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if managed_image(&path, &directory)
+                    && !used.contains(&path)
+                    && fs::symlink_metadata(&path).is_ok_and(|m| is_plain_file(&m))
+                {
+                    let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    if fs::remove_file(&path).is_ok() {
+                        removed += 1;
+                        freed = freed.saturating_add(len);
+                    }
+                }
+            }
+        }
+    }
+    (removed, freed)
+}
+
 /// Seconds a hidden panel stays resumed (but invisible, LOW memory target) before
 /// `TrySuspend` freezes its renderer. Quick close/reopen cycles skip the resume cost.
 const SUSPEND_AFTER_HIDE: Duration = Duration::from_secs(10);
-/// Delay before the panel WebView is prebuilt after launch, so the first Alt+C is warm too.
-const PREWARM_AFTER_START: Duration = Duration::from_secs(20);
+/// Seconds after hiding before the full-monitor transparent WebView2 is destroyed
+/// so Chromium releases its renderer and GPU compositing buffers (~100-150 MB).
+const DESTROY_AFTER_HIDE_NORMAL: Duration = Duration::from_secs(90);
+const DESTROY_AFTER_HIDE_LOW_RAM: Duration = Duration::from_secs(30);
 static BUILD: Mutex<()> = Mutex::new(());
 static COLD_OPEN: AtomicBool = AtomicBool::new(false);
-/// The hidden panel is kept alive instead of destroyed: a suspended WebView2 renderer
-/// keeps only ~1-5 MB in its working set (its commit is paged/compressed by Windows),
-/// while every rebuild cost 380-1491 ms of page load, React mount and hydration.
 fn schedule_idle_suspend(app: &tauri::AppHandle, hide_gen: u64) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -1255,6 +1379,26 @@ fn schedule_idle_suspend(app: &tauri::AppHandle, hide_gen: u64) {
         if let Some(window) = app.get_webview_window("library") {
             if !window.is_visible().unwrap_or(true) {
                 park_webview(&window, hide_gen, true);
+            }
+        }
+        let lean = crate::memory_guard::lean();
+        let wait = if lean {
+            DESTROY_AFTER_HIDE_LOW_RAM
+        } else {
+            DESTROY_AFTER_HIDE_NORMAL
+        }
+        .saturating_sub(SUSPEND_AFTER_HIDE);
+        std::thread::sleep(wait);
+        let Ok(_guard) = BUILD.lock() else {
+            return;
+        };
+        let state = app.state::<Library>();
+        if state.hide_gen.load(Ordering::SeqCst) != hide_gen || state.is_open_requested() {
+            return;
+        }
+        if let Some(window) = crate::lifecycle::usable(&app, "library") {
+            if !window.is_visible().unwrap_or(true) {
+                let _ = crate::lifecycle::retire(&window);
             }
         }
     });
@@ -1367,38 +1511,12 @@ fn build(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     #[cfg(not(windows))]
     w.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
     fit_to_monitor(&w);
+    crate::memory_guard::watch_renderer(&w);
     Ok(w)
-}
-/// Builds the hidden panel once after launch and parks it suspended, so even the
-/// first open of the session skips the cold page load.
-pub(crate) fn prewarm(app: &tauri::AppHandle) {
-    let app = app.clone();
-    let _ = std::thread::Builder::new().name("whispera-library-prewarm".into()).spawn(move || {
-        std::thread::sleep(PREWARM_AFTER_START);
-        let built = {
-            let Ok(_guard) = BUILD.lock() else { return; };
-            if app.get_webview_window("library").is_some() {
-                return;
-            }
-            match build(&app) {
-                Ok(w) => w,
-                Err(error) => {
-                    let _ = app.state::<Store>().event(&format!("Portapapeles: no se pudo precargar el panel: {error}"));
-                    return;
-                }
-            }
-        };
-        // Decided under BUILD so a concurrent Alt+C cannot be hidden by this park.
-        let Ok(_guard) = BUILD.lock() else { return; };
-        let hide_gen = app.state::<Library>().hide_gen.load(Ordering::SeqCst);
-        if !app.state::<Library>().is_open_requested() {
-            park(&app, &built, hide_gen);
-        }
-    });
 }
 fn toggle(app: tauri::AppHandle) -> Result<(), String> {
     let _guard = BUILD.lock().map_err(|_| "Biblioteca ocupada")?;
-    if let Some(w) = app.get_webview_window("library") {
+    if let Some(w) = crate::lifecycle::usable(&app, "library") {
         let shelf = app.state::<Library>();
         let current = shelf.open_gen.load(Ordering::SeqCst);
         if current != 0 && shelf.presented_gen.load(Ordering::SeqCst) == current {

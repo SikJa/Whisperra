@@ -16,7 +16,7 @@
  */
 import { memo, useState, useCallback, useEffect, useMemo, useRef, forwardRef, type ReactNode } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
-import { Download, Pencil, FileCode2 } from 'lucide-react'
+import { Download, Pencil, FileCode2, Eye, EyeOff, Shield } from 'lucide-react'
 import { VideoTile } from './VideoTile'
 import { ProcessingVideo } from './ProcessingVideo'
 import type { ClipboardItemDto } from '../../shared/types'
@@ -69,6 +69,25 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
   const startDrag = useDragOut()
   const [copied, setCopied] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [revealed, setRevealed] = useState(false)
+  const shelfOpen = useStore((s) => s.open)
+  useEffect(() => {
+    if (!shelfOpen) setRevealed(false)
+  }, [shelfOpen])
+  const isSensitive = Boolean(item.sensitive)
+  const toggleCensor = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation()
+    e.preventDefault()
+    e.currentTarget.blur()
+    const next = !item.sensitive
+    setRevealed(false)
+    useStore.setState((s) => ({
+      items: s.items.map((it) => (it.id === item.id ? { ...it, sensitive: next, secretLabel: next ? (it.secretLabel || 'Censurado') : it.secretLabel } : it))
+    }))
+    if ((window as any).__TAURI_INTERNALS__) {
+      void (window as any).__TAURI_INTERNALS__.invoke('library_action', { action: 'censor', id: item.id, value: next }).catch(console.error)
+    }
+  }, [item.id, item.sensitive])
   const canSaveImage = !!(window as any).__TAURI_INTERNALS__ && (item.data.kind === 'image' ||
     (item.data.kind === 'files' && item.data.paths.length === 1 && getFileKind(item.data.paths[0]).kind === 'image'))
   const onSaveImage = async (e: React.MouseEvent) => {
@@ -342,7 +361,22 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
       >
         <div className="body">
           <div className="item-content">
-            {isBundle ? (
+            {isSensitive && !revealed ? (
+              <div className="censored-preview">
+                <span className="censored-badge">
+                  <Shield size={12} />
+                  {item.secretLabel || 'Censurado'}
+                </span>
+                <span className="censored-dots" aria-label="Contenido censurado">••••••••••••••</span>
+                <button
+                  type="button"
+                  className="censored-reveal-btn"
+                  onClick={(e) => { e.stopPropagation(); e.preventDefault(); setRevealed(true) }}
+                >
+                  <Eye size={12} /> Mostrar
+                </button>
+              </div>
+            ) : isBundle ? (
                 <BundleFluidPreview
                   item={item}
                   expanded={expanded}
@@ -417,6 +451,14 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
             }}
           >
             {isPreviewing ? <ContractIcon /> : <ExpandIcon />}
+          </button>
+          <button
+            className={`act${isSensitive ? ' active' : ''}`}
+            title={isSensitive ? 'Quitar censura' : 'Censurar elemento'}
+            aria-label={isSensitive ? 'Quitar censura' : 'Censurar elemento'}
+            onClick={toggleCensor}
+          >
+            {isSensitive ? <Eye size={14} /> : <EyeOff size={14} />}
           </button>
           <button
             className="act"
@@ -678,6 +720,14 @@ function HorizontalBundleExpanded({
           <ChevronLeftIcon />
         </button>
         <div className="actions-pill" onClick={(e) => e.stopPropagation()}>
+          <button
+            className={`act${isSensitive ? ' active' : ''}`}
+            title={isSensitive ? 'Quitar censura' : 'Censurar elemento'}
+            aria-label={isSensitive ? 'Quitar censura' : 'Censurar elemento'}
+            onClick={toggleCensor}
+          >
+            {isSensitive ? <Eye size={14} /> : <EyeOff size={14} />}
+          </button>
           <button
             className="act"
             title={t('item.copy')}

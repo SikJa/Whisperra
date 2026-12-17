@@ -187,7 +187,7 @@ function SettingsApp({sidebarExpanded,onToggleSidebar,route,setRoute}:{sidebarEx
         </RouteActivity>}
         <div className="settings-section" key={route}>
         {route==='updates'&&<UpdatesPanel updater={updater}/>}
-        {route==='application'&&<ApplicationSettings/>}
+        {route==='application'&&<ApplicationSettings settings={data.settings} patch={patch}/>}
         {route === 'screen' && <Suspense fallback={null}><ScreenRecorder /></Suspense>}
         {route === 'library' && <LibrarySettings />}
         {route==='sounds'&&<SoundSettings settings={data.settings} patch={patch} onError={setMessage}/>}
@@ -243,6 +243,7 @@ function SettingsApp({sidebarExpanded,onToggleSidebar,route,setRoute}:{sidebarEx
               <div className="form-row"><label htmlFor="copy">Copiar automáticamente<span>El texto queda en tu portapapeles.</span></label><SettingsSwitch id="copy" label="Copiar al finalizar" checked={data.settings.autoCopy} onChange={checked => patch({ autoCopy: checked })} /></div>
               <div className="form-row"><label htmlFor="paste">Pegar en el destino original</label><SettingsSwitch id="paste" label="Pegar al finalizar dictado" checked={data.settings.autoPaste} onChange={checked=>patch({autoPaste:checked})}/></div>
               <div className="form-row"><label htmlFor="spoken-formatting">Formato hablado offline<span>Convierte frases como «nuevo párrafo» o «nueva línea» sin IA.</span></label><SettingsSwitch id="spoken-formatting" label="Formato hablado offline" checked={Boolean(data.settings.spokenFormatting)} onChange={checked=>patch({spokenFormatting:checked})}/></div>
+              <div className="form-row"><label htmlFor="smart-pause-chunking">Cortes inteligentes en dictados largos<span>Busca pausas naturales para no partir palabras en grabaciones largas con modelos locales.</span></label><SettingsSwitch id="smart-pause-chunking" label="Cortes inteligentes en dictados largos" checked={data.settings.smartPauseChunking ?? true} onChange={checked=>patch({smartPauseChunking:checked})}/></div>
               <div className="form-row"><label htmlFor="incremental">Transcribir mientras grabo</label><SettingsSwitch id="incremental" label="Transcripcion anticipada" checked={data.settings.incrementalTranscription} onChange={checked=>patch({incrementalTranscription:checked})}/></div>
               <div className="form-row"><label htmlFor="trim">Reducir silencios en el envío</label><SettingsSwitch id="trim" label="Recortar silencios" checked={data.settings.trimSilence} onChange={checked=>patch({trimSilence:checked})}/></div>
             </div>
@@ -311,16 +312,16 @@ function SettingsRoot({initialRoute}:{initialRoute:Route}){
   return <div className="settings-window"><WindowChrome onError={setWindowError}/>{windowError&&<p role="alert" className="window-control-error">{windowError}</p>}<SetupGate><SettingsApp sidebarExpanded={sidebarExpanded} onToggleSidebar={toggleSidebar} route={route} setRoute={setRoute}/></SetupGate></div>;
 }
 const view=new URLSearchParams(location.search).get("view");
-if(!view||['settings','import'].includes(view)) {
+if(!view||['settings','import','updates'].includes(view)) {
   restoreAppTheme();
 }
-if(!view||['settings','import'].includes(view))document.documentElement.dataset.settingsShell='true';
+if(!view||['settings','import','updates'].includes(view))document.documentElement.dataset.settingsShell='true';
 if (view?.startsWith('screen-')) document.documentElement.dataset.screenSelect = 'true';
 if (view === "record") document.documentElement.dataset.floating = "true";
 if(api.native&&view!=='screen-freeze'){ const stopHeartbeat=startHeartbeat(); import.meta.hot?.dispose(stopHeartbeat); }
 createRoot(document.getElementById("root")!).render(
   <Suspense fallback={null}>
-    {view === 'whats-new-preview' ? <WhatsNewPreview/> : view === 'docks-preview' ? <DocksPreview/> : view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot initialRoute={view==='import'?'file-import':'transcription'}/>}
+    {view === 'whats-new-preview' ? <WhatsNewPreview/> : view === 'docks-preview' ? <DocksPreview/> : view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot initialRoute={view==='import'?'file-import':view==='updates'?'updates':'transcription'}/>}
   </Suspense>
 );
 

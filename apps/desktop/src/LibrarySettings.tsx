@@ -10,8 +10,8 @@ import PalettePanel from './PalettePanel';
 import {selectionFromHex,selectionHex} from './palette';
 import './LibraryBrowser.css';
 
-type Preferences = { captureGlobal:boolean; incognito:boolean; hoverActivation:boolean; historyLimit:number; autoDeleteHours:number; clearUnpinnedOnRestart:boolean; transcribeVideo:boolean; videoTranscriptAttachment:boolean; backgroundColor:string };
-const defaults:Preferences = {captureGlobal:true,incognito:false,hoverActivation:false,historyLimit:250,autoDeleteHours:48,clearUnpinnedOnRestart:false,transcribeVideo:true,videoTranscriptAttachment:true,backgroundColor:'#000000'};
+type Preferences = { captureGlobal:boolean; incognito:boolean; hoverActivation:boolean; censorSecrets:boolean; skipSecrets:boolean; historyLimit:number; autoDeleteHours:number; clearUnpinnedOnRestart:boolean; transcribeVideo:boolean; videoTranscriptAttachment:boolean; backgroundColor:string };
+const defaults:Preferences = {captureGlobal:true,incognito:false,hoverActivation:false,censorSecrets:true,skipSecrets:false,historyLimit:250,autoDeleteHours:48,clearUnpinnedOnRestart:false,transcribeVideo:true,videoTranscriptAttachment:true,backgroundColor:'#000000'};
 export default function LibrarySettings() {
   const [tab,setTab]=useState<'browser'|'settings'>('browser');
   const [value,setValue]=useState(defaults);
@@ -47,6 +47,9 @@ export default function LibrarySettings() {
       {toggle('captureGlobal','Guardar lo copiado en otras aplicaciones','Textos, enlaces, imágenes y archivos. Se guarda localmente.')}
       {toggle('hoverActivation','Abrir al apoyar el cursor en el borde','Desactivado por defecto: usá el atajo de teclado para abrir el portapapeles sin aperturas accidentales.')}
       {toggle('incognito','Pausar el historial','No guardar nuevos elementos, incluidas las capturas de Whispera.')}
+      <h3>Privacidad y secretos</h3>
+      {toggle('censorSecrets','Censurar contraseñas, claves y tokens automáticamente','Detecta claves API, JWT, claves privadas, .env y contraseñas para mostrarlos ocultos hasta que los reveles.')}
+      {toggle('skipSecrets','No guardar secretos detectados','Descarta automáticamente cualquier credencial detectada sin guardarla en el historial.')}
       <div className="form-row"><label htmlFor="library-limit">Capacidad del historial<span>Los elementos fijados se conservan.</span></label><input id="library-limit" type="number" min={10} max={1000} step={10} value={value.historyLimit} onChange={e=>changeValue(p=>({...p,historyLimit:Number(e.target.value)}))}/></div>
       <div className="form-row"><label htmlFor="library-retention">Eliminar automáticamente</label><WhisperaSelect id="library-retention" label="Eliminar automáticamente" value={String(value.autoDeleteHours)} onChange={hours=>changeValue(p=>({...p,autoDeleteHours:Number(hours)}))} options={[...new Set([0,24,48,168,720,value.autoDeleteHours])].map(hours=>({value:String(hours),label:hours===0?'Nunca':hours<168?`${hours} horas`:`${hours/24} días`}))}/></div>
       {toggle('clearUnpinnedOnRestart','Limpiar al reiniciar','Conservar solamente los elementos fijados.')}

@@ -1,0 +1,29 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overlay-windows",
+  "description": "Minimal permissions for floating recorder, tray menu, shelf, capture overlays and media viewers (no dialog access).",
+  "windows": [
+    "tray-menu",
+    "recorder",
+    "details",
+    "import",
+    "library",
+    "media-*",
+    "video-trim-*",
+    "screen-select-*",
+    "screen-freeze-*",
+    "screen-ink",
+    "screen-tools",
+    "screen-hud",
+    "image-select-*",
+    "image-freeze-*",
+    "image-ink",
+    "image-tools",
+    "image-hud"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-hide"
+  ]
+}

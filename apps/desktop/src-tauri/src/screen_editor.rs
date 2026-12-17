@@ -91,23 +91,36 @@ pub fn hide_session(app: &tauri::AppHandle, secondary:bool) {
         }
     }
 }
-/// Releases idle capture editor WebView2 windows after capture inactivity. The main
-/// editor is suspended, not destroyed: recreating both WebViews took about a second
-/// (more on a loaded PC), so the first capture after a pause opened an editor that
-/// could not draw or copy yet. The rare secondary session is still destroyed.
+/// Destroys the hidden capture editor (`screen-ink` + `screen-tools`) once captures have
+/// been idle for `lifecycle::editor_release_after` (45 s in Light mode or low RAM, 120 s
+/// otherwise). `warm` rebuilds both while the next selection is on screen, so the cold
+/// start overlaps the user choosing an area. Tools is owned by ink and goes first: Win32
+/// would otherwise destroy it underneath Tauri together with its owner.
 pub fn destroy_session(app: &tauri::AppHandle, secondary: bool) {
     let scope = if secondary { "image-session" } else { "screen" };
     for base in ["screen-tools", "screen-ink"] {
         if let Some(w) = app.get_webview_window(&session::label(scope, base)) {
             if !w.is_visible().unwrap_or(true) {
-                if secondary {
-                    let _ = w.destroy();
-                } else {
-                    suspend_window(&w);
-                }
+                crate::lifecycle::retire(&w);
             }
         }
     }
+}
+/// First idle stage of the main editor: hidden, renderer suspended, memory target LOW,
+/// so a capture shortly after the previous one still opens instantly.
+pub fn suspend_session(app: &tauri::AppHandle, secondary: bool) {
+    let scope = if secondary { "image-session" } else { "screen" };
+    for base in ["screen-tools", "screen-ink"] {
+        if let Some(w) = app.get_webview_window(&session::label(scope, base)) {
+            if !w.is_visible().unwrap_or(true) {
+                suspend_window(&w);
+            }
+        }
+    }
+}
+/// Label of the tools window owned by `ink_label`, so both are released together.
+pub(crate) fn owned_tools(ink_label: &str) -> Option<String> {
+    ink_label.strip_suffix("-ink").map(|prefix| format!("{prefix}-tools"))
 }
 /// Hidden editor WebView: tell Chromium it is not shown, lower its memory target and
 /// suspend its renderer. `wake_window` undoes it before the next use.
@@ -132,7 +145,8 @@ fn window(
     label: &str,
     protected: bool,
 ) -> Result<tauri::WebviewWindow, String> {
-    if let Some(w) = app.get_webview_window(label) {
+    // An editor being destroyed for idleness is waited out and rebuilt, never reused.
+    if let Some(w) = crate::lifecycle::usable(app, label) {
         return Ok(w);
     }
     let builder = tauri::WebviewWindowBuilder::new(
@@ -168,6 +182,7 @@ fn window(
         builder
     };
     let window = builder.build().map_err(|e| e.to_string())?;
+    crate::memory_guard::watch_renderer(&window);
     if label.ends_with("-ink") {
         let app = app.clone();
         window.on_window_event(move |event| {
@@ -1576,6 +1591,14 @@ mod tests {
                 }
                 assert_eq!(GetForegroundWindow(),foreground);
             }
+        }
+    }
+    #[test]
+    fn releasing_an_ink_window_also_releases_the_tools_it_owns() {
+        assert_eq!(owned_tools("screen-ink").as_deref(), Some("screen-tools"));
+        assert_eq!(owned_tools("image-ink").as_deref(), Some("image-tools"));
+        for label in ["screen-tools", "screen-select-0", "screen-freeze-1", "main"] {
+            assert_eq!(owned_tools(label), None, "{label}");
         }
     }
     #[test]

@@ -72,7 +72,8 @@ pub fn shortcut_keys(value: &str) -> Vec<String> {
 fn window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     static CONSTRUCTION: Mutex<()> = Mutex::new(());
     let _construction = CONSTRUCTION.lock().map_err(|_| "Menú ocupado")?;
-    if let Some(window) = app.get_webview_window(LABEL) {
+    // A menu being destroyed for idleness is waited out and rebuilt, never reused.
+    if let Some(window) = crate::lifecycle::usable(app, LABEL) {
         return Ok(window);
     }
     let window = tauri::WebviewWindowBuilder::new(app, LABEL, tauri::WebviewUrl::App("tray-menu.html".into()))
@@ -89,7 +90,27 @@ fn window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
         .build()
         .map_err(|e| e.to_string())?;
     crate::floating_window::apply(&window)?;
+    crate::memory_guard::watch_renderer(&window);
     Ok(window)
+}
+
+/// Destroys the hidden menu now (memory pressure or a crashed renderer). The next click
+/// rebuilds it. Returns whether it is going away.
+pub fn release(app: &tauri::AppHandle) -> bool {
+    let Some(window) = app.get_webview_window(LABEL) else { return false; };
+    let state = app.state::<TrayMenu>();
+    let Ok(mut presentation) = state.presentation.lock() else { return false; };
+    if presentation.shown || presentation.pending.is_some() {
+        return false;
+    }
+    // Also cancels the pending 30 s destroy scheduled by `hide`.
+    presentation.generation += 1;
+    if !crate::lifecycle::retire(&window) {
+        return false;
+    }
+    presentation.built = false;
+    presentation.ready = false;
+    true
 }
 
 pub fn show(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) -> Result<(), String> {
@@ -208,7 +229,7 @@ fn hide(app: &tauri::AppHandle) -> Result<(), String> {
                 let should_drop = state.presentation.lock().is_ok_and(|presentation| {
                     presentation.generation == generation && !presentation.shown
                 });
-                if should_drop && !window_copy.is_visible().unwrap_or(true) && window_copy.destroy().is_ok() {
+                if should_drop && !window_copy.is_visible().unwrap_or(true) && crate::lifecycle::retire(&window_copy) {
                     if let Ok(mut presentation) = state.presentation.lock() {
                         presentation.built = false;
                         presentation.ready = false;
