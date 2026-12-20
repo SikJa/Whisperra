@@ -31,6 +31,7 @@ mod local_cleanup;
 mod local_models_custom;
 mod pause_segmenter;
 mod stt_providers;
+mod cli_stt;
 mod video_timing;
 mod lossless_upload;
 mod image_clipboard;

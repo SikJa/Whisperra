@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { finishHotkeyCapture } from './hotkey-capture';
 import {BUNDLED_WALLPAPER,DEFAULT_APP_BACKGROUND,DEFAULT_APP_THEME} from './app-theme-data';
 export const native = "__TAURI_INTERNALS__" in window;
-export type SttProviderKind = "openai_compat" | "deepgram" | "elevenlabs";
+export type SttProviderKind = "openai_compat" | "deepgram" | "elevenlabs" | "codex" | "claude";
 export type SttAuthMode = "bearer" | "token" | "xi_api_key" | "header" | "none";
 export type SttProfile = {
   id: string;

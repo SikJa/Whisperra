@@ -55,6 +55,12 @@ pub enum SttProviderKind {
     OpenaiCompat,
     Deepgram,
     Elevenlabs,
+    Codex,
+    Claude,
+}
+
+pub fn is_subscription_kind(kind: &SttProviderKind) -> bool {
+    matches!(kind, SttProviderKind::Codex | SttProviderKind::Claude)
 }
 
 impl Default for SttProviderKind {
@@ -263,7 +269,7 @@ fn looks_like_secret_header(name: &str) -> bool {
 
 /// Removes any occurrence of `secret` from text that may reach the UI or logs
 /// (some proxies echo the received credential in their error body).
-fn redact(text: &str, secret: Option<&str>) -> String {
+pub(crate) fn redact(text: &str, secret: Option<&str>) -> String {
     match secret.map(str::trim).filter(|s| s.len() >= 6) {
         Some(secret) => text.replace(secret, "***"),
         None => text.to_owned(),
@@ -291,7 +297,7 @@ fn is_local_or_private_host(host: &str) -> bool {
         return true;
     }
     match h.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private(),
         Ok(IpAddr::V6(v6)) => v6.is_loopback() || v6.is_unique_local(),
         Err(_) => false,
     }
@@ -335,6 +341,20 @@ impl SttProfile {
         let name = self.name.trim();
         if name.is_empty() || name.chars().count() > 80 {
             return Err("Nombre de proveedor STT invalido".into());
+        }
+        if self.id == DEFAULT_GROQ_ID && self.kind != SttProviderKind::OpenaiCompat {
+            return Err("El perfil de Groq solo puede usar https://api.groq.com con su clave".into());
+        }
+        if !(10..=300).contains(&self.timeout_secs) {
+            return Err("El tiempo de espera STT debe estar entre 10 y 300 segundos".into());
+        }
+        if is_subscription_kind(&self.kind) {
+            if !self.extra_headers.is_empty() {
+                return Err(
+                    "Los proveedores con suscripcion no usan cabeceras personalizadas".into(),
+                );
+            }
+            return Ok(());
         }
         let url = validate_base_url(&self.base_url)?;
         // The Groq profile shares the legacy keyring entry; it can never point elsewhere.
@@ -386,14 +406,11 @@ impl SttProfile {
         if !["auto", "verbose_json", "json", "text"].contains(&self.response_format.as_str()) {
             return Err("Formato de respuesta STT no admitido".into());
         }
-        if !(10..=300).contains(&self.timeout_secs) {
-            return Err("El tiempo de espera STT debe estar entre 10 y 300 segundos".into());
-        }
         Ok(())
     }
 
     pub fn requires_key(&self) -> bool {
-        self.auth_mode != SttAuthMode::None
+        !is_subscription_kind(&self.kind) && self.auth_mode != SttAuthMode::None
     }
 }
 
@@ -428,9 +445,17 @@ pub fn active_profile(settings: &Settings) -> SttProfile {
     groq_preset(&settings.model)
 }
 
+pub fn active_profile_is_subscription(settings: &Settings) -> bool {
+    is_subscription_kind(&active_profile(settings).kind)
+}
+
 pub fn active_profile_ready(settings: &Settings) -> bool {
     let profile = active_profile(settings);
-    !profile.requires_key() || has_key(&profile.id)
+    match profile.kind {
+        SttProviderKind::Codex => crate::cli_stt::codex_ready(),
+        SttProviderKind::Claude => crate::cli_stt::claude_ready(),
+        _ => !profile.requires_key() || has_key(&profile.id),
+    }
 }
 
 pub fn supports_word_timestamps(settings: &Settings) -> bool {
@@ -438,11 +463,17 @@ pub fn supports_word_timestamps(settings: &Settings) -> bool {
     match profile.kind {
         SttProviderKind::OpenaiCompat => effective_openai_response_format(&profile) == "verbose_json",
         SttProviderKind::Deepgram | SttProviderKind::Elevenlabs => true,
+        SttProviderKind::Codex | SttProviderKind::Claude => false,
     }
 }
 
 pub fn active_profile_missing_key_error(settings: &Settings) -> String {
     let profile = active_profile(settings);
+    match profile.kind {
+        SttProviderKind::Codex => return crate::cli_stt::codex_problem(),
+        SttProviderKind::Claude => return crate::cli_stt::claude_problem(),
+        _ => {}
+    }
     if profile.id == DEFAULT_GROQ_ID {
         "Configura o importa la clave Groq antes de grabar".into()
     } else {
@@ -461,12 +492,27 @@ pub fn profile_statuses(settings: &Settings) -> Vec<SttProfileStatus> {
             ids.push(p.id.clone());
         }
     }
+    let mut codex_ready: Option<bool> = None;
+    let mut claude_ready: Option<bool> = None;
     ids.into_iter()
-        .map(|id| SttProfileStatus {
-            has_key: has_key(&id),
-            id,
-        })
-        .collect()
+    .map(|id| {
+        let kind = settings
+            .stt_profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| profile.kind.clone());
+        let has_key = match kind {
+            Some(SttProviderKind::Codex) => {
+                *codex_ready.get_or_insert_with(crate::cli_stt::codex_ready)
+            }
+            Some(SttProviderKind::Claude) => {
+                *claude_ready.get_or_insert_with(crate::cli_stt::claude_ready)
+            }
+            _ => has_key(&id),
+        };
+        SttProfileStatus { has_key, id }
+    })
+    .collect()
 }
 
 pub fn openai_transcriptions_url(base_url: &str) -> String {
@@ -651,7 +697,7 @@ pub fn parse_elevenlabs_response(body: &str) -> Result<Value, String> {
 }
 
 // A bare status code does not tell the user whether to fix the key, the URL or wait.
-fn http_reason(provider_name: &str, status: u16, body: &str) -> String {
+pub(crate) fn http_reason(provider_name: &str, status: u16, body: &str) -> String {
     match status {
         300..=399 => format!(
             "{provider_name} respondió con una redirección (HTTP {status}) y por seguridad no se sigue. Revisá la URL base"
@@ -682,7 +728,7 @@ fn http_reason(provider_name: &str, status: u16, body: &str) -> String {
     }
 }
 
-fn friendly_http_error(provider_name: &str, status: u16, body: &str, secret: Option<&str>) -> String {
+pub(crate) fn friendly_http_error(provider_name: &str, status: u16, body: &str, secret: Option<&str>) -> String {
     redact(
         &format!(
             "No se pudo transcribir: {}. El audio original sigue disponible para reintentar.",
@@ -729,6 +775,13 @@ pub(crate) async fn transcribe_with_key(
         SttProviderKind::Elevenlabs => {
             send_elevenlabs(http, profile, headers, timeout, bytes, extension, language, secret)
                 .await
+        }
+        SttProviderKind::Codex => {
+            crate::cli_stt::transcribe_codex(http, profile, bytes, extension, language, rules)
+                .await
+        }
+        SttProviderKind::Claude => {
+            crate::cli_stt::transcribe_claude(profile, bytes, extension, language, rules).await
         }
     }
 }
@@ -955,6 +1008,12 @@ pub async fn test_profile(
     key_override: Option<String>,
 ) -> Result<SttTestResult, String> {
     profile.validate()?;
+    if profile.kind == SttProviderKind::Codex {
+        return crate::cli_stt::test_codex().await;
+    }
+    if profile.kind == SttProviderKind::Claude {
+        return crate::cli_stt::test_claude().await;
+    }
     let key = match key_override.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()) {
         Some(k) => Some(k),
         None => resolve_auth_key(profile)?,
@@ -1021,6 +1080,7 @@ pub fn probe_url(profile: &SttProfile) -> String {
         SttProviderKind::Elevenlabs => {
             format!("{}/models", base.strip_suffix("/speech-to-text").unwrap_or(base))
         }
+        SttProviderKind::Codex | SttProviderKind::Claude => String::new(),
     }
 }
 
@@ -1034,6 +1094,7 @@ mod tests {
         assert!(validate_base_url("http://127.0.0.1:8000/v1").is_ok());
         assert!(validate_base_url("http://localhost:8080/v1").is_ok());
         assert!(validate_base_url("http://192.168.1.50:8000/v1").is_ok());
+        assert!(validate_base_url("http://169.254.169.254/latest").is_err());
         assert!(validate_base_url("http://api.openai.com/v1").is_err());
         assert!(validate_base_url("https://user:pass@api.openai.com/v1").is_err());
         assert!(validate_base_url("ftp://example.com").is_err());

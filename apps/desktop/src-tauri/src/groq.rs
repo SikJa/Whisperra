@@ -23,11 +23,16 @@ fn client() -> Result<&'static reqwest::Client, String> {
 /// stopped speaking. Nothing is sent but an unauthenticated HEAD for the host root.
 pub fn warm_for(settings: &Settings) {
     let profile = crate::stt_providers::active_profile(settings);
-    if let Ok(mut parsed) = reqwest::Url::parse(&profile.base_url) {
-        parsed.set_path("/");
-        parsed.set_query(None);
-        warm_url(parsed.as_str());
-    }
+    let target = match crate::cli_stt::warm_origin(&profile.kind) {
+        Some(origin) => origin.to_owned(),
+        None => {
+            let Ok(mut parsed) = reqwest::Url::parse(&profile.base_url) else { return; };
+            parsed.set_path("/");
+            parsed.set_query(None);
+            parsed.to_string()
+        }
+    };
+    warm_url(&target);
 }
 
 fn warm_url(target: &str) {
@@ -272,7 +277,12 @@ pub async fn transcribe_raw_wav_bytes(
         crate::trace::mark("modelo local");
         return Ok(text);
     }
-    let prepared = prepare_upload_bytes(bytes, "wav".into()).await?;
+    let prepared = prepare_upload_bytes(
+        bytes,
+        "wav".into(),
+        !crate::stt_providers::active_profile_is_subscription(settings),
+    )
+    .await?;
     let json = request_prepared(prepared, settings, rules, None).await?;
     let text = json
         .get("text")
@@ -320,7 +330,8 @@ pub async fn request_segments(path: &Path, settings: &Settings, rules: &[Rule]) 
 }
 
 async fn request_format(path: &Path, settings: &Settings, rules: &[Rule], granularity: Option<&str>) -> Result<serde_json::Value, String> {
-    let prepared = prepare_upload(path).await?;
+    let compress = !crate::stt_providers::active_profile_is_subscription(settings);
+    let prepared = prepare_upload(path, compress).await?;
     request_prepared(prepared, settings, rules, granularity).await
 }
 
@@ -346,7 +357,8 @@ impl Upload {
 
     async fn prepare(&mut self) -> Result<&PreparedUpload, String> {
         if self.prepared.is_none() {
-            self.prepared = Some(prepare_upload(&self.path).await?);
+            // Incremental word-timestamp uploads never use subscription providers.
+            self.prepared = Some(prepare_upload(&self.path, true).await?);
         }
         Ok(self.prepared.as_ref().unwrap())
     }
@@ -357,7 +369,7 @@ impl Upload {
     }
 }
 
-async fn prepare_upload(path: &Path) -> Result<PreparedUpload, String> {
+async fn prepare_upload(path: &Path, compress: bool) -> Result<PreparedUpload, String> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -381,9 +393,9 @@ async fn prepare_upload(path: &Path) -> Result<PreparedUpload, String> {
     let bytes = tokio::fs::read(path)
         .await
         .map_err(|_| "No se pudo leer el audio")?;
-    prepare_upload_bytes(bytes, ext).await
+    prepare_upload_bytes(bytes, ext, compress).await
 }
-async fn prepare_upload_bytes(bytes: Vec<u8>, ext: String) -> Result<PreparedUpload, String> {
+async fn prepare_upload_bytes(bytes: Vec<u8>, ext: String, compress: bool) -> Result<PreparedUpload, String> {
     let (bytes, stationary_background, silent, speech) = if ext == "wav" {
         tauri::async_runtime::spawn_blocking(move || analyze_and_prepare_wav(bytes))
             .await
@@ -396,8 +408,15 @@ async fn prepare_upload_bytes(bytes: Vec<u8>, ext: String) -> Result<PreparedUpl
         return Ok(PreparedUpload { bytes: Vec::new(), extension: ext, background: false, silent: true, speech: false });
     }
     crate::trace::mark("voz detectada");
-    let (bytes, ext) = crate::lossless_upload::prepare(bytes, ext).await;
-    crate::trace::mark("comprimido");
+    let (bytes, ext) = if compress {
+        let prepared = crate::lossless_upload::prepare(bytes, ext).await;
+        crate::trace::mark("comprimido");
+        prepared
+    } else {
+        // Subscription voice services take uncompressed PCM WAV directly.
+        crate::trace::mark("wav directo");
+        (bytes, ext)
+    };
     if bytes.is_empty() {
         return Err("No se pudo preparar el envío. El audio original sigue guardado.".into());
     }
@@ -442,6 +461,7 @@ fn analyze_and_prepare_wav(mut bytes: Vec<u8>) -> (Vec<u8>, bool, bool, bool) {
                 bytes = encode_f32_to_pcm16_wav_16k(&pcm_16k);
             }
         }
+        crate::upload_tail::pad_tail(&mut bytes);
         return (bytes, stats.stationary_background, false, stats.has_speech);
     }
     // Non-PCM16 or multi-channel WAV fallback (no 24 MB clone needed).
@@ -718,7 +738,22 @@ pub(crate) fn drop_phantom(text: &str, wav: &[u8]) -> String {
 }
 fn drop_silent_segments(json: &mut serde_json::Value) {
     if let Some(segments) = json.get("segments").and_then(|s| s.as_array()).cloned() {
-        let (kept, dropped): (Vec<_>, Vec<_>) = segments.into_iter().partition(|s| !silent_segment(s));
+        let total = segments.len();
+        // A short final phrase after a pause often trips the silence thresholds,
+        // so protect the last segment unless it is a known hallucination.
+        let (kept, dropped): (Vec<_>, Vec<_>) =
+            segments
+                .into_iter()
+                .enumerate()
+                .partition(|(index, segment)| {
+                    let protected = index + 1 == total && {
+                        let normalized = letters(segment["text"].as_str().unwrap_or(""));
+                        normalized.chars().count() > 2 && !known_hallucination(&normalized)
+                    };
+                    protected || !silent_segment(segment)
+                });
+        let kept: Vec<_> = kept.into_iter().map(|(_, segment)| segment).collect();
+        let dropped: Vec<_> = dropped.into_iter().map(|(_, segment)| segment).collect();
         if !dropped.is_empty() {
             let text: String = kept.iter().filter_map(|s| s["text"].as_str()).collect();
             json["text"] = serde_json::json!(text.trim());
@@ -819,12 +854,16 @@ mod tests {
         std::fs::write(&path, &original).unwrap();
         let retained = tauri::async_runtime::block_on(async {
             let mut upload = Upload::new(&path);
+            let mut expected = original.clone();
+            crate::upload_tail::pad_tail(&mut expected);
             let prepared = upload.prepare().await.unwrap();
-            assert_eq!(prepared.bytes, original);
+            assert_eq!(prepared.bytes, expected);
+            assert_eq!(prepared.bytes.len(), original.len() + 16_000);
+            assert!(prepared.bytes[original.len()..].iter().all(|byte| *byte == 0));
             assert!(!prepared.silent && !prepared.background);
             std::fs::remove_file(&path).unwrap();
             let mut outcomes = Vec::new();
-            for _ in 0..3 { outcomes.push(upload.prepare().await.map(|next| next.bytes == original)); }
+            for _ in 0..3 { outcomes.push(upload.prepare().await.map(|next| next.bytes == expected)); }
             outcomes
         });
         assert_eq!(retained, vec![Ok(true); 3], "Retry preparation must not reopen or change immutable audio");
@@ -1149,6 +1188,12 @@ mod tests {
         let mut quiet_but_confident = serde_json::json!({"text":" Gracias.","segments":[{"start":0.0,"end":1.0,"text":" Gracias.","no_speech_prob":0.1,"avg_logprob":-0.3}]});
         drop_silent_segments(&mut quiet_but_confident);
         assert_eq!(quiet_but_confident["text"], " Gracias.");
+        let mut quiet_final_phrase = serde_json::json!({"text":" Hola, esto es real. Ya está.","segments":[
+            {"start":0.0,"end":2.0,"text":" Hola, esto es real.","no_speech_prob":0.02,"avg_logprob":-0.2},
+            {"start":2.0,"end":3.0,"text":" Ya está.","no_speech_prob":0.7,"avg_logprob":-1.3}]});
+        drop_silent_segments(&mut quiet_final_phrase);
+        assert!(quiet_final_phrase["text"].as_str().unwrap().contains("Ya está"));
+        assert_eq!(quiet_final_phrase["segments"].as_array().unwrap().len(), 2);
     }
     #[test]
     fn rules_reject_duplicates_and_noops() {

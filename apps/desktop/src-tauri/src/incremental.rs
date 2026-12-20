@@ -192,7 +192,13 @@ fn owned_text(json: &serde_json::Value, w: &Window, rate: u32) -> Result<String,
             return Err("Tiempo de palabra invalido".into());
         }
         let midpoint = w.from as f64 + (start + end) * 0.5 * f64::from(rate);
-        if midpoint >= w.start as f64 && midpoint < w.end as f64 {
+        let word_start = w.from as f64 + start * f64::from(rate);
+        // In the last window the model may round the final word past the audio
+        // duration; keep it when it starts inside even if its midpoint overshoots.
+        let final_window = w.to == w.end;
+        let owned_by_window = midpoint >= w.start as f64
+            && (midpoint < w.end as f64 || (final_window && word_start < w.end as f64));
+        if owned_by_window {
             let plain = word["word"].as_str().ok_or("Palabra invalida")?.trim();
             owned.push(if aligned { punctuated[index] } else { plain });
         }
@@ -876,6 +882,9 @@ mod tests {
         assert_eq!(owned_text(&first, &a, 1000).unwrap(), "antes");
         assert_eq!(owned_text(&second, &b, 1000).unwrap(), "cruce despues");
         assert!(owned_text(&serde_json::json!({"text":"hola"}), &a, 1000).is_err());
+        let last = window(2, 120_500, 1000, true).unwrap();
+        let overshoot = serde_json::json!({"words":[{"word":"última","start":1.35,"end":1.75}]});
+        assert_eq!(owned_text(&overshoot, &last, 1000).unwrap(), "última");
     }
     #[test]
     fn snapshots_preserve_source_and_include_exact_samples() {

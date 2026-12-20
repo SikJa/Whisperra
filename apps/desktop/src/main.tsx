@@ -112,9 +112,11 @@ function SettingsApp({sidebarExpanded,onToggleSidebar,route,setRoute}:{sidebarEx
   const [historyLimit,setHistoryLimit]=useState(50);
   const dirty=useRef<Partial<api.Settings>>({});
   const [providerReady,setProviderReady]=useState<boolean>();
+  const [savedVersion,setSavedVersion]=useState(0);
   const autosave=useAutoSave<Partial<api.Settings>>(async edit=>{
     await api.saveSettings({...await api.readSettings(),...edit});
     for(const name of Object.keys(edit) as (keyof api.Settings)[])if(dirty.current[name]===edit[name])delete dirty.current[name];
+    setSavedVersion(v=>v+1);
   });
   const refresh = () => api.snapshot().then(value=>setData({...value,settings:{...value.settings,...dirty.current}}));
   useEffect(() => { refresh().catch(e => setMessage(String(e))); }, []);
@@ -210,6 +212,7 @@ function SettingsApp({sidebarExpanded,onToggleSidebar,route,setRoute}:{sidebarEx
               onNotice={setMessage}
               onRefresh={refresh}
               onReadyChange={setProviderReady}
+              savedVersion={savedVersion}
               compact={isLocal}
             />
 

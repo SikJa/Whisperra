@@ -4,6 +4,7 @@ static ENCODER:OnceLock<PathBuf>=OnceLock::new();
 #[cfg(test)]
 pub static BENCHMARK_BYPASS:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 pub fn configure(binary:PathBuf) {let _=ENCODER.set(binary);}
+pub fn ffmpeg_binary()->Option<PathBuf> {ENCODER.get().cloned()}
 pub async fn prepare(bytes:Vec<u8>,extension:String)->(Vec<u8>,String) {
     #[cfg(test)]
     if BENCHMARK_BYPASS.load(std::sync::atomic::Ordering::SeqCst) {return (bytes,extension);}

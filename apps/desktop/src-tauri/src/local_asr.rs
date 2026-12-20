@@ -1489,12 +1489,13 @@ pub fn transcribe_bytes(
         return Ok(String::new());
     }
     let speech = speech_in(&pcm);
+    crate::trace::mark("local: voz detectada");
     if speech == Some(false) {
         return Ok(String::new());
     }
-    // Parakeet drops the last word of a take ending right at release and garbles
+    // Most models drop the last word of a take ending right at release and garble
     // very short takes without surrounding silence. Whisper already zero-pads to 30 s.
-    if resolved.architecture == "parakeet" {
+    if resolved.architecture != "whisper" {
         let pad = 8_000usize.max(24_000usize.saturating_sub(pcm.len()) / 2);
         let mut padded = Vec::with_capacity(pcm.len() + pad * 2);
         padded.resize(pad, 0.0);
@@ -1504,6 +1505,8 @@ pub fn transcribe_bytes(
     }
     prepare(&resolved.id)?;
     let mut current = loaded();
+    // Separates waiting for a (re)load from inference in the dictation trace.
+    crate::trace::mark("local: modelo listo");
     let entry = current.as_mut().ok_or("El modelo local no está cargado")?;
     let language = language_for(
         &settings.language,
@@ -1780,40 +1783,59 @@ fn run_live_stream(
                 return None;
             }
         }
-        if let Ok(meta) = std::fs::metadata(&pcm_path) {
-            let available = stream_read_len(meta.len().saturating_sub(offset), sample_rate, stopping);
-            if available >= min_bytes || (stopping && available >= 2) {
-                if let Ok(mut file) = std::fs::File::open(&pcm_path) {
-                    use std::io::{Read, Seek, SeekFrom};
-                    if file.seek(SeekFrom::Start(offset)).is_ok() {
-                        read_buf.resize(available, 0);
-                        if file.read_exact(&mut read_buf).is_ok() {
-                            offset += available as u64;
-                            let pcm_16k = resample_le_i16_mono_to_16k(&read_buf, sample_rate);
-                            if !pcm_16k.is_empty() {
-                                fed_samples += pcm_16k.len();
-                                match stream.feed(&pcm_16k) {
-                                    Ok(update) => {
-                                        if update.result_changed {
-                                            let text = stream.text().full.trim().to_owned();
-                                            if !text.is_empty() && text != last_partial {
-                                                last_partial = text.clone();
-                                                on_partial(text);
-                                            }
-                                        }
-                                    }
-                                    Err(_) => {
-                                        stream.reset();
-                                        return None;
-                                    }
-                                }
+        let mut stop_read_failed = false;
+        match std::fs::metadata(&pcm_path) {
+            Ok(meta) => {
+                let available =
+                    stream_read_len(meta.len().saturating_sub(offset), sample_rate, stopping);
+                if available >= min_bytes || (stopping && available >= 2) {
+                    let mut complete = false;
+                    if let Ok(mut file) = std::fs::File::open(&pcm_path) {
+                        use std::io::{Read, Seek, SeekFrom};
+                        if file.seek(SeekFrom::Start(offset)).is_ok() {
+                            read_buf.resize(available, 0);
+                            if file.read_exact(&mut read_buf).is_ok() {
+                                complete = true;
                             }
                         }
                     }
+                    if complete {
+                        offset += available as u64;
+                        let pcm_16k = resample_le_i16_mono_to_16k(&read_buf, sample_rate);
+                        if !pcm_16k.is_empty() {
+                            fed_samples += pcm_16k.len();
+                            match stream.feed(&pcm_16k) {
+                                Ok(update) => {
+                                    if update.result_changed {
+                                        let text = stream.text().full.trim().to_owned();
+                                        if !text.is_empty() && text != last_partial {
+                                            last_partial = text.clone();
+                                            on_partial(text);
+                                        }
+                                    }
+                                }
+                                Err(_) => {
+                                    stream.reset();
+                                    return None;
+                                }
+                            }
+                        }
+                    } else if stopping {
+                        stop_read_failed = true;
+                    }
+                }
+            }
+            Err(_) => {
+                if stopping {
+                    stop_read_failed = true;
                 }
             }
         }
         if stopping {
+            if stop_read_failed {
+                stream.reset();
+                return None;
+            }
             break;
         }
         std::thread::sleep(Duration::from_millis(40));
@@ -1822,6 +1844,13 @@ fn run_live_stream(
     if cancel.load(Ordering::SeqCst) || fed_samples < 1_600 {
         stream.reset();
         return None;
+    }
+    // A quiet tail lets the model emit the last word when release cuts speech.
+    for _ in 0..2 {
+        if stream.feed(&[0.0f32; 4_000]).is_err() {
+            stream.reset();
+            return None;
+        }
     }
     if stream.finalize().is_err() {
         stream.reset();
@@ -1833,6 +1862,15 @@ fn run_live_stream(
     let vocab = dictionary_vocabulary(&rules);
     let cleaned = crate::local_cleanup::clean_transcript(&raw, &vocab, settings.spoken_formatting);
     (!cleaned.trim().is_empty()).then_some(cleaned)
+}
+
+const MIN_SAMPLE_RATE: u32 = 8_000;
+const MAX_SAMPLE_RATE: u32 = 192_000;
+
+/// Sample rates the resamplers accept. Anything outside this range would make the
+/// output or the polyphase tables grow unbounded on crafted WAV headers.
+fn valid_sample_rate(rate: u32) -> bool {
+    (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&rate)
 }
 
 /// Extracts `(sample_rate, pcm_le_bytes)` directly from a standard 16-bit mono PCM WAV
@@ -1855,7 +1893,7 @@ pub(crate) fn pcm16_mono_slice(bytes: &[u8]) -> Option<(u32, &[u8])> {
             let channels = u16::from_le_bytes([bytes[start + 2], bytes[start + 3]]);
             let sample_rate = u32::from_le_bytes(bytes[start + 4..start + 8].try_into().ok()?);
             let bits = u16::from_le_bytes([bytes[start + 14], bytes[start + 15]]);
-            if fmt != 1 || channels != 1 || bits != 16 || sample_rate == 0 {
+            if fmt != 1 || channels != 1 || bits != 16 || !valid_sample_rate(sample_rate) {
                 return None;
             }
             rate = Some(sample_rate);
@@ -1883,6 +1921,12 @@ fn pcm_16k(bytes: &[u8]) -> Result<Vec<f32>, String> {
     }
     let mut wav = hound::WavReader::new(std::io::Cursor::new(bytes)).map_err(|e| format!("Audio no válido: {e}"))?;
     let spec = wav.spec();
+    if !valid_sample_rate(spec.sample_rate) {
+        return Err(format!(
+            "Audio no válido: velocidad de muestreo no admitida ({})",
+            spec.sample_rate
+        ));
+    }
     let channels = usize::from(spec.channels.max(1));
     if channels == 1 {
         let mono: Vec<f32> = match spec.sample_format {
@@ -1907,6 +1951,21 @@ fn pcm_16k(bytes: &[u8]) -> Result<Vec<f32>, String> {
         .map(|f| f.iter().sum::<f32>() * if f.len() == channels { inv_ch } else { 1.0 / f.len() as f32 })
         .collect();
     Ok(resample(&mono, spec.sample_rate))
+}
+
+/// Decodes any WAV (16-bit or higher depth, mono or stereo) into 16 kHz mono
+/// 16-bit little-endian PCM, the only input the subscription voice services take.
+pub(crate) fn wav_to_pcm16_16k(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if let Some((16_000, pcm)) = pcm16_mono_slice(bytes) {
+        return Ok(pcm.to_vec());
+    }
+    let samples = pcm_16k(bytes)?;
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for sample in samples {
+        let q = (sample * 32768.0).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        out.extend_from_slice(&q.to_le_bytes());
+    }
+    Ok(out)
 }
 
 #[inline]
@@ -2093,6 +2152,9 @@ impl PolyphaseTable {
 }
 
 fn cached_polyphase(rate: u32) -> Option<Arc<PolyphaseTable>> {
+    if !valid_sample_rate(rate) {
+        return None;
+    }
     // Lock-free OnceLock tables for standard capture rates.
     macro_rules! fast_table {
         ($rate:expr) => {{
@@ -2130,11 +2192,14 @@ fn cached_polyphase(rate: u32) -> Option<Arc<PolyphaseTable>> {
 /// intermediate `Vec<f32>` allocations. Uses a direct 3:1 low-pass FIR for 48 kHz
 /// and cached flat f32 polyphase tap tables for other standard rates.
 pub(crate) fn resample_le_i16_mono_to_16k(pcm_le: &[u8], rate: u32) -> Vec<f32> {
+    if !valid_sample_rate(rate) {
+        return Vec::new();
+    }
     let n = pcm_le.len() / 2;
     if n == 0 {
         return Vec::new();
     }
-    if rate == 16_000 || rate == 0 {
+    if rate == 16_000 {
         const INV: f32 = 1.0 / 32768.0;
         let mut out = Vec::with_capacity(n);
         for pair in pcm_le.chunks_exact(2) {
@@ -2144,7 +2209,7 @@ pub(crate) fn resample_le_i16_mono_to_16k(pcm_le: &[u8], rate: u32) -> Vec<f32> 
     }
     if rate == 48_000 {
         let fir = fir_48k();
-        let count = (n as f64 * (16_000.0 / 48_000.0)).floor() as usize;
+        let count = ((n as f64 * (16_000.0 / 48_000.0)).floor() as usize).min(n.saturating_mul(2));
         let mut out = Vec::with_capacity(count);
         let first_interior = if n > FIR_48K_HALF {
             ((FIR_48K_HALF + 2) / 3).min(count)
@@ -2189,7 +2254,8 @@ pub(crate) fn resample_le_i16_mono_to_16k(pcm_le: &[u8], rate: u32) -> Vec<f32> 
         return out;
     }
     if let Some(table) = cached_polyphase(rate) {
-        let count = (n as f64 * (16_000.0 / f64::from(rate))).floor() as usize;
+        let count =
+            ((n as f64 * (16_000.0 / f64::from(rate))).floor() as usize).min(n.saturating_mul(2));
         let mut out = Vec::with_capacity(count);
         let mut base = 0i64;
         let mut phase = 0usize;
@@ -2229,13 +2295,17 @@ pub(crate) fn resample_le_i16_mono_to_16k(pcm_le: &[u8], rate: u32) -> Vec<f32> 
 // - Other standard rates reuse a cached flat f32 polyphase table (OnceLock) with
 //   incremental phase stepping (zero divisions and zero HashMap lookups per sample).
 fn resample(input: &[f32], rate: u32) -> Vec<f32> {
-    if rate == 16_000 || rate == 0 || input.is_empty() {
+    if !valid_sample_rate(rate) {
+        return Vec::new();
+    }
+    if rate == 16_000 || input.is_empty() {
         return input.to_vec();
     }
     let n = input.len();
+    let max_count = n.saturating_mul(2);
     if rate == 48_000 {
         let fir = fir_48k();
-        let count = (n as f64 * (16_000.0 / 48_000.0)).floor() as usize;
+        let count = ((n as f64 * (16_000.0 / 48_000.0)).floor() as usize).min(max_count);
         let mut out = Vec::with_capacity(count);
         let first_interior = if n > FIR_48K_HALF {
             ((FIR_48K_HALF + 2) / 3).min(count)
@@ -2276,7 +2346,8 @@ fn resample(input: &[f32], rate: u32) -> Vec<f32> {
         return out;
     }
     if let Some(table) = cached_polyphase(rate) {
-        let count = (n as f64 * (16_000.0 / f64::from(rate))).floor() as usize;
+        let count =
+            ((n as f64 * (16_000.0 / f64::from(rate))).floor() as usize).min(max_count);
         let mut out = Vec::with_capacity(count);
         let mut base = 0i64;
         let mut phase = 0usize;
@@ -2305,7 +2376,7 @@ fn resample(input: &[f32], rate: u32) -> Vec<f32> {
     let ratio = 16_000.0 / f64::from(rate);
     let cutoff = ratio.min(1.0) * 0.95;
     let width = 16.0 / cutoff;
-    let count = (n as f64 * ratio).floor() as usize;
+    let count = ((n as f64 * ratio).floor() as usize).min(max_count);
     (0..count)
         .map(|i| {
             let center = i as f64 / ratio;
@@ -2377,6 +2448,61 @@ mod tests {
         let out = resample(&hiss, 48_000);
         let rms = (out[1_000..15_000].iter().map(|s| s * s).sum::<f32>() / 14_000.0).sqrt();
         assert!(rms < 0.01, "{rms}");
+    }
+
+    #[test]
+    fn invalid_wav_sample_rates_are_rejected_without_huge_allocations() {
+        let pcm: Vec<u8> = (0..160i32)
+            .flat_map(|i| (((i * 393 - 30_000) as i16)).to_le_bytes())
+            .collect();
+        for bad_rate in [1u32, 1_600_000_048] {
+            let mut wav = crate::audio::encode_pcm16_mono_wav(16_000, &pcm);
+            wav[24..28].copy_from_slice(&bad_rate.to_le_bytes());
+            assert!(pcm16_mono_slice(&wav).is_none(), "{bad_rate}");
+            let wav_err = wav_to_pcm16_16k(&wav).unwrap_err();
+            assert!(wav_err.starts_with("Audio no válido"), "{bad_rate}: {wav_err}");
+            let pcm_err = pcm_16k(&wav).unwrap_err();
+            assert!(pcm_err.starts_with("Audio no válido"), "{bad_rate}: {pcm_err}");
+            assert!(resample(&[0.1f32; 16], bad_rate).is_empty(), "{bad_rate}");
+            assert!(resample_le_i16_mono_to_16k(&pcm, bad_rate).is_empty(), "{bad_rate}");
+        }
+        assert!(!valid_sample_rate(0));
+        assert!(!valid_sample_rate(7_999));
+        assert!(!valid_sample_rate(192_001));
+        assert!(valid_sample_rate(8_000));
+        assert!(valid_sample_rate(192_000));
+    }
+
+    #[test]
+    fn wav_48k_still_resamples_to_16k() {
+        let at_48k: Vec<u8> = (0..4_800i32)
+            .flat_map(|i| {
+                let sample = ((i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5 * 32_768.0) as i16;
+                sample.to_le_bytes()
+            })
+            .collect();
+        let wav = crate::audio::encode_pcm16_mono_wav(48_000, &at_48k);
+        let out = wav_to_pcm16_16k(&wav).expect("48k wav");
+        assert_eq!(out.len(), 1_600 * 2);
+        let peak = out
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert!(peak > 10_000, "{peak}");
+        assert_eq!(pcm_16k(&wav).expect("48k pcm").len(), 1_600);
+    }
+
+    #[test]
+    fn wav_16k_fast_path_returns_identical_pcm_bytes() {
+        let mut pcm: Vec<u8> = (0..320i32)
+            .flat_map(|i| (((i * 997) % 65_536 - 32_768) as i16).to_le_bytes())
+            .collect();
+        pcm[..2].copy_from_slice(&i16::MIN.to_le_bytes());
+        pcm[2..4].copy_from_slice(&i16::MAX.to_le_bytes());
+        let wav = crate::audio::encode_pcm16_mono_wav(16_000, &pcm);
+        assert_eq!(pcm16_mono_slice(&wav), Some((16_000, pcm.as_slice())));
+        assert_eq!(wav_to_pcm16_16k(&wav).expect("16k fast path"), pcm);
     }
 
     #[test]

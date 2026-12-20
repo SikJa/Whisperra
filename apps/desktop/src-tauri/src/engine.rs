@@ -414,19 +414,29 @@ fn control_locked(
             engine.recorder.change(|s| s.muted = !state.muted);
         }
         "stop" | "save" | "cancel" => {
-            // People release the shortcut while still finishing the last syllable;
-            // keep a short 90 ms tail so the final word is not clipped without adding lag.
+            // People release the shortcut while still finishing the last word; the
+            // capture worker runs every 10 ms, so keep a real 250 ms tail or the last
+            // phrase never reaches the recorder (affected every transcriber before).
             if action == "stop" {
                 crate::trace::begin();
                 // A long take outlives the pooled connection: reopen it during the tail.
+                // Claude opens its own dictation socket instead of an HTTP connection.
                 if let Ok(s) = app.state::<Store>().get::<Settings>("settings") {
                     if s.transcription_engine != "local" {
-                        groq::warm_for(&s);
+                        let take = ["recording", "paused"].contains(&state.phase.as_str());
+                        let preconnected = take
+                            && app
+                                .state::<Store>()
+                                .get::<Vec<Rule>>("rules")
+                                .is_ok_and(|rules| crate::cli_stt::preconnect_claude(&s, &rules));
+                        if !preconnected {
+                            groq::warm_for(&s);
+                        }
                     }
                 }
             }
             if action == "stop" && state.phase == "recording" {
-                std::thread::sleep(std::time::Duration::from_millis(90));
+                std::thread::sleep(std::time::Duration::from_millis(250));
                 crate::trace::mark("cola");
             }
             let result = engine.recorder.stop();

@@ -18,6 +18,8 @@ const PROVIDER_KINDS: { value: SttProviderKind; label: string }[] = [
   { value: "openai_compat", label: "OpenAI-compatible (/audio/transcriptions)" },
   { value: "deepgram", label: "Deepgram (/listen)" },
   { value: "elevenlabs", label: "ElevenLabs (/speech-to-text)" },
+  { value: "codex", label: "Codex (cuenta ChatGPT)" },
+  { value: "claude", label: "Claude (suscripción)" },
 ];
 
 const AUTH_MODES: { value: SttAuthMode; label: string }[] = [
@@ -35,9 +37,41 @@ const RESPONSE_FORMATS = [
   { value: "text", label: "text (texto plano)" },
 ] as const;
 
-type PresetKey = "openai" | "deepgram" | "elevenlabs" | "local_http" | "custom";
+type PresetKey = "codex" | "claude" | "openai" | "deepgram" | "elevenlabs" | "local_http" | "custom";
 
 const PRESETS: { key: PresetKey; label: string; build: (id: string) => SttProfile }[] = [
+  {
+    key: "codex",
+    label: "Codex",
+    build: (id) => ({
+      id,
+      name: "Codex",
+      kind: "codex",
+      baseUrl: "",
+      model: "gpt-transcribe",
+      authMode: "none",
+      authHeader: "",
+      extraHeaders: {},
+      responseFormat: "auto",
+      timeoutSecs: 120,
+    }),
+  },
+  {
+    key: "claude",
+    label: "Claude",
+    build: (id) => ({
+      id,
+      name: "Claude",
+      kind: "claude",
+      baseUrl: "",
+      model: "dictado",
+      authMode: "none",
+      authHeader: "",
+      extraHeaders: {},
+      responseFormat: "auto",
+      timeoutSecs: 120,
+    }),
+  },
   {
     key: "openai",
     label: "OpenAI",
@@ -128,7 +162,75 @@ const KIND_DEFAULTS: Record<SttProviderKind, { baseUrl: string; model: string }>
   openai_compat: { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-transcribe" },
   deepgram: { baseUrl: "https://api.deepgram.com/v1", model: "nova-3" },
   elevenlabs: { baseUrl: "https://api.elevenlabs.io/v1", model: "scribe_v2" },
+  codex: { baseUrl: "", model: "gpt-transcribe" },
+  claude: { baseUrl: "", model: "dictado" },
 };
+
+export function isSubscriptionKind(kind: SttProviderKind): boolean {
+  return kind === "codex" || kind === "claude";
+}
+
+function isSubscription(profile: SttProfile): boolean {
+  return isSubscriptionKind(profile.kind);
+}
+
+/** Keyless profiles (and subscription kinds, whose "key" status comes from the
+ * CLI session) are ready without a stored API key. */
+export function readyFor(profile: SttProfile, hasSavedKey: boolean): boolean {
+  if (isSubscriptionKind(profile.kind)) return hasSavedKey;
+  return profile.authMode === "none" || hasSavedKey;
+}
+
+/** Hop-by-hop and framing headers, same list as the backend's RESERVED_HEADERS. */
+const RESERVED_HEADERS = new Set([
+  "host",
+  "content-length",
+  "content-type",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "upgrade",
+  "expect",
+]);
+
+function isReservedHeader(name: string): boolean {
+  return RESERVED_HEADERS.has(name.trim().toLowerCase());
+}
+
+function utf8Length(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** Localhost, `.local` and RFC 1918 / loopback addresses only; link-local
+ * (169.254.0.0/16) is deliberately rejected as in the UI security policy. */
+function isLocalOrPrivateHost(host: string): boolean {
+  const h = host
+    .trim()
+    .replace(/^\[/, "")
+    .replace(/\]$/, "")
+    .toLowerCase();
+  if (h === "localhost" || h.endsWith(".local")) return true;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (ipv4) {
+    const octets = ipv4.slice(1).map(Number);
+    if (octets.some((n) => n > 255)) return false;
+    const [a, b] = octets;
+    if (a === 127) return true; // 127.0.0.0/8
+    if (a === 10) return true; // 10.0.0.0/8
+    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+    if (a === 192 && b === 168) return true; // 192.168.0.0/16
+    return false;
+  }
+  if (!h.includes(":")) return false;
+  if (h === "::1") return true;
+  const first = h.split(":")[0];
+  if (!/^[0-9a-f]{1,4}$/.test(first)) return false;
+  const hextet = parseInt(first, 16);
+  return hextet >= 0xfc00 && hextet <= 0xfdff; // fc00::/7
+}
 
 type TextField = "name" | "baseUrl" | "model" | "authHeader" | "timeoutSecs";
 
@@ -143,10 +245,12 @@ export function normalizeProfileField(field: TextField, raw: string): { value: s
       return { value: text };
     case "model":
       // eslint-disable-next-line no-control-regex
-      if (!text || text.length > 160 || /[\u0000-\u001f\u007f]/.test(text)) return { error: "Indicá un modelo válido" };
+      if (!text || utf8Length(text) > 160 || /[\u0000-\u001f\u007f]/.test(text)) return { error: "Indicá un modelo válido" };
       return { value: text };
     case "authHeader":
-      if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$/.test(text)) return { error: "Nombre de cabecera inválido" };
+      if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$/.test(text) || isReservedHeader(text)) {
+        return { error: "Nombre de cabecera inválido" };
+      }
       return { value: text };
     case "timeoutSecs": {
       const n = Number(text.replace(",", "."));
@@ -154,6 +258,8 @@ export function normalizeProfileField(field: TextField, raw: string): { value: s
       return { value: Math.min(300, Math.max(10, Math.round(n))) };
     }
     case "baseUrl": {
+      if (!text) return { error: "URL inválida" };
+      if (utf8Length(text) > 500) return { error: "URL demasiado larga" };
       let url: URL;
       try {
         url = new URL(text);
@@ -161,9 +267,11 @@ export function normalizeProfileField(field: TextField, raw: string): { value: s
         return { error: "URL inválida" };
       }
       if (url.protocol !== "https:" && url.protocol !== "http:") return { error: "La URL debe empezar con https://" };
+      if (url.protocol === "http:" && !isLocalOrPrivateHost(url.hostname)) {
+        return { error: "Los endpoints remotos deben usar HTTPS (HTTP solo se permite en localhost o red local)" };
+      }
       if (url.search || url.hash) return { error: "La URL base no puede llevar ? ni #" };
       if (url.username || url.password) return { error: "La URL no puede incluir usuario ni contraseña" };
-      if (text.length > 500) return { error: "URL demasiado larga" };
       return { value: text.replace(/\/+$/, "") };
     }
   }
@@ -194,6 +302,8 @@ function kindBadge(profile: SttProfile): string {
   if (profile.id === GROQ_ID) return "Groq";
   if (profile.kind === "deepgram") return "Deepgram";
   if (profile.kind === "elevenlabs") return "ElevenLabs";
+  if (profile.kind === "codex") return "Codex";
+  if (profile.kind === "claude") return "Claude";
   if (profile.baseUrl.startsWith("http://")) return "Local HTTP";
   return "OpenAI-compatible";
 }
@@ -214,6 +324,7 @@ export function SttProviders({
   onRefresh,
   onReadyChange,
   compact = false,
+  savedVersion = 0,
 }: {
   settings: Settings;
   patch: (value: Partial<Settings>) => void;
@@ -224,6 +335,8 @@ export function SttProviders({
    * panels do not show the stale `keyConfigured` of the last snapshot. */
   onReadyChange?: (ready: boolean) => void;
   compact?: boolean;
+  /** Incremented after each successful settings save; triggers status refresh. */
+  savedVersion?: number;
 }) {
   const [expanded, setExpanded] = useState(!compact);
   useEffect(() => {
@@ -274,9 +387,12 @@ export function SttProviders({
       .catch(() => {});
   };
 
+  const profilesSignature = customProfiles.map((p) => `${p.id}:${p.kind}`).join(",");
   useEffect(() => {
+    // Re-read after a profile change and after each completed save, so the
+    // backend session status reflects what was just persisted.
     refreshStatuses();
-  }, [customProfiles.length, keyConfigured]);
+  }, [profilesSignature, keyConfigured, savedVersion]);
 
   useEffect(() => {
     setKeyDraft("");
@@ -295,7 +411,7 @@ export function SttProviders({
   };
 
   const activeHasKey = hasSavedKey(active.id);
-  const activeReady = active.authMode === "none" || activeHasKey;
+  const activeReady = readyFor(active, activeHasKey);
 
   useEffect(() => {
     onReadyChange?.(activeReady);
@@ -481,7 +597,8 @@ export function SttProviders({
         <div className="swift-group">
           <div className="stt-compact-toggle">
             <span>
-              Proveedor de respaldo: <strong>{active.name}</strong> ({active.model})
+              Proveedor de respaldo: <strong>{active.name}</strong>{" "}
+              {isSubscription(active) ? "(suscripción)" : `(${active.model})`}
             </span>
             <button
               type="button"
@@ -519,8 +636,9 @@ export function SttProviders({
       <div className="swift-group" role="radiogroup" aria-label="Proveedor de transcripción activo">
         {profiles.map((profile) => {
           const selected = profile.id === active.id;
+          const subscription = isSubscription(profile);
           const keyless = profile.authMode === "none";
-          const ready = keyless || hasSavedKey(profile.id);
+          const ready = readyFor(profile, hasSavedKey(profile.id));
           return (
             <div className="stt-row" key={profile.id} data-selected={selected}>
               <button
@@ -537,13 +655,25 @@ export function SttProviders({
                     <span className="local-model-tag">{kindBadge(profile)}</span>
                   </span>
                   <small>
-                    {profile.model} · {hostFromUrl(profile.baseUrl)}
+                    {subscription
+                      ? profile.kind === "codex"
+                        ? "Usa tu sesión de Codex CLI (ChatGPT)"
+                        : "Usa tu sesión de Claude Code"
+                      : `${profile.model} · ${hostFromUrl(profile.baseUrl)}`}
                   </small>
                 </span>
               </button>
               <span className="swift-status" data-tone={ready ? "ok" : "warn"}>
                 <i />
-                {keyless ? "Sin clave" : ready ? "Conectado" : "Falta clave"}
+                {subscription
+                  ? ready
+                    ? "Sesión lista"
+                    : "Falta sesión"
+                  : keyless
+                    ? "Sin clave"
+                    : ready
+                      ? "Conectado"
+                      : "Falta clave"}
               </span>
               {profile.id !== GROQ_ID ? (
                 <button
@@ -641,135 +771,174 @@ export function SttProviders({
                 label="Protocolo"
                 value={active.kind}
                 onChange={(kind) => {
-                  const defaultAuth: SttAuthMode =
-                    kind === "deepgram"
-                      ? "token"
-                      : kind === "elevenlabs"
-                        ? "xi_api_key"
-                        : active.authMode === "token" || active.authMode === "xi_api_key"
-                          ? "bearer"
-                          : active.authMode;
-                  const change: Partial<SttProfile> = { kind, authMode: defaultAuth };
-                  // Still on the previous protocol's default endpoint: move to the new one's.
-                  const previous = KIND_DEFAULTS[active.kind];
-                  if (kind !== active.kind && active.baseUrl.replace(/\/+$/, "") === previous.baseUrl) {
+                  if (kind === active.kind) return;
+                  const leavingSubscription = isSubscription(active);
+                  const enteringSubscription = isSubscriptionKind(kind);
+                  const change: Partial<SttProfile> = { kind };
+                  if (enteringSubscription) {
+                    change.authMode = "none";
+                    change.authHeader = "";
+                    change.extraHeaders = {};
                     change.baseUrl = KIND_DEFAULTS[kind].baseUrl;
-                    if (active.model === previous.model) change.model = KIND_DEFAULTS[kind].model;
+                    change.model = KIND_DEFAULTS[kind].model;
                     revertField("baseUrl");
-                    if (change.model) revertField("model");
+                    revertField("model");
+                    revertField("authHeader");
+                  } else {
+                    change.authMode =
+                      kind === "deepgram"
+                        ? "token"
+                        : kind === "elevenlabs"
+                          ? "xi_api_key"
+                          : leavingSubscription ||
+                              active.authMode === "token" ||
+                              active.authMode === "xi_api_key"
+                            ? "bearer"
+                            : active.authMode;
+                    const previous = KIND_DEFAULTS[active.kind];
+                    const onDefaultEndpoint =
+                      leavingSubscription || active.baseUrl.replace(/\/+$/, "") === previous.baseUrl;
+                    if (onDefaultEndpoint) {
+                      change.baseUrl = KIND_DEFAULTS[kind].baseUrl;
+                      if (leavingSubscription || active.model === previous.model) {
+                        change.model = KIND_DEFAULTS[kind].model;
+                      }
+                      revertField("baseUrl");
+                      if (change.model) revertField("model");
+                    }
                   }
                   updateActiveProfile(change);
                 }}
                 options={PROVIDER_KINDS}
               />
             </div>
-            <div className="form-row">
-              <label htmlFor="stt-url">
-                URL base
-                <span>HTTPS en internet; HTTP permitido en localhost o red local</span>
-                {fieldError("baseUrl")}
-              </label>
-              <input
-                id="stt-url"
-                className="stt-field-input"
-                type="url"
-                spellCheck={false}
-                placeholder="https://api.openai.com/v1"
-                {...fieldProps("baseUrl")}
-              />
-            </div>
-            <div className="form-row">
-              <label htmlFor="stt-model">
-                Modelo
-                {fieldError("model")}
-              </label>
-              <input
-                id="stt-model"
-                className="stt-field-input"
-                type="text"
-                spellCheck={false}
-                placeholder="gpt-4o-transcribe"
-                {...fieldProps("model")}
-              />
-            </div>
-            <div className="form-row">
-              <label htmlFor="stt-auth">Autenticación</label>
-              <WhisperaSelect
-                id="stt-auth"
-                label="Autenticación"
-                value={active.authMode}
-                onChange={(authMode) =>
-                  // A custom header with no name would fail validation and block autosave.
-                  updateActiveProfile(
-                    authMode === "header" && !active.authHeader.trim()
-                      ? { authMode, authHeader: "api-key" }
-                      : { authMode }
-                  )
-                }
-                options={AUTH_MODES}
-              />
-            </div>
-            {active.authMode === "header" && (
-              <div className="form-row">
-                <label htmlFor="stt-auth-header">
-                  Cabecera de clave
-                  {fieldError("authHeader")}
-                </label>
-                <input
-                  id="stt-auth-header"
-                  className="stt-field-input"
-                  type="text"
-                  spellCheck={false}
-                  placeholder="api-key"
-                  {...fieldProps("authHeader")}
-                />
+            {isSubscription(active) ? (
+              <div className="stt-subscription-note">
+                {active.kind === "codex" ? (
+                  <>
+                    Usa la sesión de <strong>Codex CLI</strong> en este equipo (cuenta de ChatGPT). No se pide ni se usa
+                    ninguna clave API de OpenAI ni se ejecuta Codex: Whispera lee tu sesión local en cada dictado. Si no
+                    hay sesión o venció, ejecutá <code>codex login</code> en una terminal.
+                  </>
+                ) : (
+                  <>
+                    Usa la sesión de <strong>Claude Code</strong> en este equipo (tu plan de Claude). No se pide clave ni se
+                    ejecuta Claude: Whispera lee tu sesión local en cada dictado. Para habilitar el dictado por voz, abrí
+                    Claude Code y ejecutá <code>/voice call</code> una vez; si la sesión venció, ejecutá <code>claude</code>.
+                  </>
+                )}
               </div>
-            )}
-            {active.authMode !== "none" && (
-              <div className="swift-row">
-                <label htmlFor="stt-api-key">
-                  Clave API
-                  <span>{activeHasKey ? `Almacenada en ${credentialStore}` : credentialStore}</span>
-                </label>
-                <div className="swift-key-controls">
+            ) : (
+              <>
+                <div className="form-row">
+                  <label htmlFor="stt-url">
+                    URL base
+                    <span>HTTPS en internet; HTTP permitido en localhost o red local</span>
+                    {fieldError("baseUrl")}
+                  </label>
                   <input
-                    id="stt-api-key"
-                    aria-label={`Clave API de ${active.name}`}
-                    type={showKey ? "text" : "password"}
-                    autoComplete="off"
-                    value={keyDraft}
-                    placeholder={activeHasKey ? "••••••••••••••••" : "Pegá tu clave…"}
-                    onChange={(e) => setKeyDraft(e.target.value)}
+                    id="stt-url"
+                    className="stt-field-input"
+                    type="url"
+                    spellCheck={false}
+                    placeholder="https://api.openai.com/v1"
+                    {...fieldProps("baseUrl")}
                   />
-                  <button
-                    type="button"
-                    aria-label={showKey ? "Ocultar clave" : "Mostrar clave"}
-                    onClick={() => setShowKey((v) => !v)}
-                  >
-                    {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                  {keyDraft.trim() ? (
-                    <button
-                      type="button"
-                      className="swift-primary"
-                      disabled={savingKey || !api.native}
-                      onClick={() => void saveKeyForActive()}
-                    >
-                      Guardar
-                    </button>
-                  ) : activeHasKey ? (
-                    <button
-                      type="button"
-                      disabled={savingKey || !api.native}
-                      onClick={() => void removeKeyForActive()}
-                      aria-label="Borrar clave guardada"
-                      title="Borrar clave guardada"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  ) : null}
                 </div>
-              </div>
+                <div className="form-row">
+                  <label htmlFor="stt-model">
+                    Modelo
+                    {fieldError("model")}
+                  </label>
+                  <input
+                    id="stt-model"
+                    className="stt-field-input"
+                    type="text"
+                    spellCheck={false}
+                    placeholder="gpt-4o-transcribe"
+                    {...fieldProps("model")}
+                  />
+                </div>
+                <div className="form-row">
+                  <label htmlFor="stt-auth">Autenticación</label>
+                  <WhisperaSelect
+                    id="stt-auth"
+                    label="Autenticación"
+                    value={active.authMode}
+                    onChange={(authMode) =>
+                      // A custom header with no name would fail validation and block autosave.
+                      updateActiveProfile(
+                        authMode === "header" && !active.authHeader.trim()
+                          ? { authMode, authHeader: "api-key" }
+                          : { authMode }
+                      )
+                    }
+                    options={AUTH_MODES}
+                  />
+                </div>
+                {active.authMode === "header" && (
+                  <div className="form-row">
+                    <label htmlFor="stt-auth-header">
+                      Cabecera de clave
+                      {fieldError("authHeader")}
+                    </label>
+                    <input
+                      id="stt-auth-header"
+                      className="stt-field-input"
+                      type="text"
+                      spellCheck={false}
+                      placeholder="api-key"
+                      {...fieldProps("authHeader")}
+                    />
+                  </div>
+                )}
+                {active.authMode !== "none" && (
+                  <div className="swift-row">
+                    <label htmlFor="stt-api-key">
+                      Clave API
+                      <span>{activeHasKey ? `Almacenada en ${credentialStore}` : credentialStore}</span>
+                    </label>
+                    <div className="swift-key-controls">
+                      <input
+                        id="stt-api-key"
+                        aria-label={`Clave API de ${active.name}`}
+                        type={showKey ? "text" : "password"}
+                        autoComplete="off"
+                        value={keyDraft}
+                        placeholder={activeHasKey ? "••••••••••••••••" : "Pegá tu clave…"}
+                        onChange={(e) => setKeyDraft(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        aria-label={showKey ? "Ocultar clave" : "Mostrar clave"}
+                        onClick={() => setShowKey((v) => !v)}
+                      >
+                        {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                      {keyDraft.trim() ? (
+                        <button
+                          type="button"
+                          className="swift-primary"
+                          disabled={savingKey || !api.native}
+                          onClick={() => void saveKeyForActive()}
+                        >
+                          Guardar
+                        </button>
+                      ) : activeHasKey ? (
+                        <button
+                          type="button"
+                          disabled={savingKey || !api.native}
+                          onClick={() => void removeKeyForActive()}
+                          aria-label="Borrar clave guardada"
+                          title="Borrar clave guardada"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
             <div className="stt-advanced-wrap">
               <button

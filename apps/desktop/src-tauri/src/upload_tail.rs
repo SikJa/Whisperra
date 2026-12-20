@@ -7,6 +7,30 @@
 pub static BENCHMARK_BYPASS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Appends half a second of exact digital silence to a simple PCM16 mono WAV.
+/// Models that stop at speech release often drop the last word unless the clip
+/// ends in a short pause; Whisper pads internally, most others do not.
+pub fn pad_tail(bytes: &mut Vec<u8>) {
+    let Some((data_header, data_start, sample_rate)) = pcm16_mono_data(bytes) else {
+        return;
+    };
+    let tail_samples = (sample_rate as usize / 2).max(1);
+    let data_len = bytes.len() - data_start;
+    let extra = tail_samples * 2;
+    let Ok(new_data_len) = u32::try_from(data_len + extra) else {
+        return;
+    };
+    let Some(new_total) = bytes.len().checked_add(extra) else {
+        return;
+    };
+    let Ok(riff_len) = u32::try_from(new_total - 8) else {
+        return;
+    };
+    bytes.resize(new_total, 0);
+    bytes[data_header + 4..data_header + 8].copy_from_slice(&new_data_len.to_le_bytes());
+    bytes[4..8].copy_from_slice(&riff_len.to_le_bytes());
+}
+
 /// Keep 200 ms after the last nonzero sample, and only shorten tails of at least
 /// one second. The caller owns an upload copy; this never opens or writes files.
 pub fn trim(bytes: &mut Vec<u8>) {
@@ -396,6 +420,19 @@ mod tests {
         let mut incomplete_chunk = b"RIFF\0\0\0\0WAVEJUNK".to_vec();
         finish_riff(&mut incomplete_chunk);
         expect_unchanged(incomplete_chunk);
+    }
+
+    #[test]
+    fn pad_tail_appends_half_a_second_of_zeros() {
+        let mut bytes = wav(16_000, &[100i16; 16_000]);
+        pad_tail(&mut bytes);
+        let (rate, pcm) = crate::local_asr::pcm16_mono_slice(&bytes).unwrap();
+        assert_eq!(rate, 16_000);
+        assert_eq!(pcm.len(), (16_000 + 8_000) * 2);
+        assert!(pcm[16_000 * 2..].iter().all(|sample| *sample == 0));
+        let mut broken = b"RIFF\0\0\0\0WAVE".to_vec();
+        pad_tail(&mut broken);
+        assert_eq!(broken.len(), 12);
     }
 
     #[test]

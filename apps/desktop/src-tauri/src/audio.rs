@@ -705,7 +705,7 @@ fn trim_pcm16_mono(samples: &[i16], rate: u32) -> Option<Vec<u8>> {
             let n = s.len() as f64;
             let mean = s.iter().map(|x| *x as f64 / 32768.).sum::<f64>() / n;
             s.iter().map(|x| (*x as f64 / 32768. - mean).powi(2)).sum::<f64>() / n
-                > 0.005f64.powi(2)
+                > 0.0015f64.powi(2)
         })
         .collect();
     if !audible.iter().any(|x| *x) {

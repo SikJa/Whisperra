@@ -68,9 +68,13 @@ pub struct Transcript {
     #[serde(default)]
     pub timing_complete: bool,
     #[serde(default)]
+    pub timing_approximate: bool,
+    #[serde(default)]
     part_offsets: Vec<Option<f64>>,
     #[serde(default)]
     completed_cues: Vec<Vec<Cue>>,
+    #[serde(default)]
+    completed_approximate: Vec<bool>,
 }
 fn key(path: &Path) -> String {
     format!("video_transcript:{}", path.to_string_lossy())
@@ -107,17 +111,19 @@ fn transcribe_track(store:&Store,root:&Path,binary:&Path,video:&Path)->Result<()
         command.args(["-hide_banner","-loglevel","error","-y","-i"]).arg(video).args(["-map","0:a:0","-vn","-ar","16000","-ac","1","-c:a","pcm_s16le","-f","segment","-segment_time","300"]).arg(root.join("speech-%04d.wav")).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         crate::replay::run_command(&mut command,Duration::from_secs(60))?;
         let mut parts:Vec<_>=fs::read_dir(&root).map_err(|e|e.to_string())?.filter_map(Result::ok).map(|entry|entry.path()).filter(|path|path.extension().is_some_and(|ext|ext=="wav")).collect();parts.sort();
-        let mut texts=Vec::new();let mut cues=Vec::new();let mut offset=Some(0.);let mut complete=true;
+        let mut texts=Vec::new();let mut cues=Vec::new();let mut offset=Some(0.);let mut complete=true;let mut approximate=false;
         for part in parts {
             let value=tauri::async_runtime::block_on(groq::request_segments(&part,&settings,&rules))?;
-            let timed=video_timing::parse(&value,&rules,video_timing::wav_seconds(&part))?;
+            let timed=timed_part(&value,&part,&rules,&settings)?;
             let aligned=offset_cues(&timed.cues,offset);
             if !timed.text.trim().is_empty() && aligned.is_empty() {complete=false;}
+            if !timed.text.trim().is_empty() && timed.approximate && !aligned.is_empty() {approximate=true;}
             cues.extend(aligned);texts.push(timed.text);
             offset=offset.zip(video_timing::wav_seconds(&part)).map(|(at,duration)|at+duration);
         }
-        let text=texts.join("\n\n");fs::write(video.with_extension("transcript.txt"),video_timing::render(&text,&cues,complete)).map_err(|e|e.to_string())?;
-        store.put(&key(video),&Transcript{status:"ready".into(),text,cues,timing_complete:complete,..Default::default()})
+        let text=texts.join("\n\n");let timing_approximate=complete&&approximate;
+        fs::write(video.with_extension("transcript.txt"),video_timing::render_timed(&text,&cues,complete,timing_approximate)).map_err(|e|e.to_string())?;
+        store.put(&key(video),&Transcript{status:"ready".into(),text,cues,timing_complete:complete,timing_approximate,..Default::default()})
     })();
     let _=fs::remove_dir_all(root);
     if let Err(error)=&result{let _=store.put(&key(video),&Transcript{status:"error".into(),error:error.clone(),..Default::default()});}
@@ -255,10 +261,23 @@ pub fn enqueue(store: &Store, video: &Path) -> Result<(), String> {
     WORK_WAKE.notify();
     Ok(())
 }
+fn timed_part(value:&serde_json::Value,part:&Path,rules:&[Rule],settings:&Settings)->Result<TimedText,String> {
+    let mut timed=video_timing::parse(value,rules,video_timing::wav_seconds(part))?;
+    // Codex/Claude return only text. Estimate usable, clearly-labelled cues from
+    // the prepared WAV; providers with real timestamps keep them untouched.
+    if timed.cues.is_empty() && !timed.text.trim().is_empty() && !crate::stt_providers::supports_word_timestamps(settings) {
+        timed.cues=video_timing::approximate(&timed.text,part);
+        timed.approximate=!timed.cues.is_empty();
+    }
+    Ok(timed)
+}
+fn render_transcript(transcript:&Transcript)->String {
+    video_timing::render_timed(&transcript.text,&transcript.cues,transcript.timing_complete,transcript.timing_approximate)
+}
 fn process(store: &Store, video: &Path) -> Result<Transcript, String> {
     process_timed_with(store, video, |part, settings, rules| {
         let value=tauri::async_runtime::block_on(groq::request_segments(part, settings, rules))?;
-        video_timing::parse(&value,rules,video_timing::wav_seconds(part))
+        timed_part(&value,part,rules,settings)
     })
 }
 #[cfg(test)]
@@ -267,7 +286,7 @@ fn process_with(
     video: &Path,
     mut transcribe: impl FnMut(&Path, &Settings, &[Rule]) -> Result<String, String>,
 ) -> Result<Transcript, String> {
-    process_timed_with(store,video,|part,settings,rules|transcribe(part,settings,rules).map(|text|TimedText{text,cues:Vec::new()}))
+    process_timed_with(store,video,|part,settings,rules|transcribe(part,settings,rules).map(|text|TimedText{text,cues:Vec::new(),approximate:false}))
 }
 fn offset_cues(cues:&[Cue],offset:Option<f64>)->Vec<Cue> {
     let Some(offset)=offset.filter(|at|at.is_finite() && *at>=0.) else{return Vec::new();};
@@ -277,6 +296,8 @@ fn collect_timing(transcript:&mut Transcript) {
     transcript.cues=transcript.completed_cues.iter().flatten().cloned().collect();
     transcript.timing_complete=transcript.completed.len()==transcript.parts.len()
         && transcript.completed.iter().enumerate().all(|(index,text)|text.trim().is_empty() || transcript.completed_cues.get(index).is_some_and(|c|!c.is_empty()));
+    transcript.timing_approximate=transcript.timing_complete
+        && transcript.completed.iter().enumerate().any(|(index,text)|!text.trim().is_empty() && transcript.completed_approximate.get(index).copied().unwrap_or(false));
 }
 fn process_timed_with(
     store: &Store,
@@ -291,6 +312,7 @@ fn process_timed_with(
     transcript.status = "processing".into();
     transcript.error.clear();
     transcript.completed_cues.resize(transcript.completed.len(),Vec::new());
+    transcript.completed_approximate.resize(transcript.completed.len(),false);
     store.put(&key(video), &transcript)?;
     let result = (|| -> Result<(), String> {
         let settings: Settings = store.get("settings")?;
@@ -305,13 +327,14 @@ fn process_timed_with(
             }
             let timed = transcribe(part, &settings, &rules)?;
             transcript.completed_cues.push(offset_cues(&timed.cues,transcript.part_offsets.get(index).copied().flatten()));
+            transcript.completed_approximate.push(timed.approximate);
             transcript.completed.push(timed.text);
             store.put(&key(video), &transcript)?;
         }
         transcript.text = transcript.completed.join("\n\n");
         collect_timing(&mut transcript);
         if !transcript.text.trim().is_empty() {
-            fs::write(video.with_extension("transcript.txt"), video_timing::render(&transcript.text,&transcript.cues,transcript.timing_complete))
+            fs::write(video.with_extension("transcript.txt"), render_transcript(&transcript))
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -427,7 +450,7 @@ pub fn package(store: &Store, original: &[PathBuf]) -> Result<(Vec<String>, Stri
             let sidecar = path.with_extension("transcript.txt");
             if t.status == "ready" && !t.text.trim().is_empty() {
                 // Regenerate only our recorded transcript, never an arbitrary neighboring file.
-                let content=video_timing::render(&t.text,&t.cues,t.timing_complete);
+                let content=render_transcript(&t);
                 if fs::read_to_string(&sidecar).ok().as_deref() != Some(content.as_str()) {
                     fs::write(&sidecar, &content).map_err(|e| e.to_string())?;
                 }
@@ -565,7 +588,7 @@ fn transcript_action(app: tauri::AppHandle, path: String, action: String) -> Res
         "copy" if t.status == "ready" => {
             use tauri_plugin_clipboard_manager::ClipboardExt;
             app.clipboard()
-                .write_text(video_timing::render(&t.text,&t.cues,t.timing_complete))
+                .write_text(render_transcript(&t))
                 .map_err(|e| e.to_string())?;
             library::suppress_clipboard(&app);
         }
@@ -595,6 +618,7 @@ fn transcript_action(app: tauri::AppHandle, path: String, action: String) -> Res
     t.completed.clear();
     t.part_offsets.clear();
     t.completed_cues.clear();
+    t.completed_approximate.clear();
     Ok(t)
 }
 
@@ -655,7 +679,24 @@ mod tests {
         let mut out=hound::WavWriter::create(path,hound::WavSpec{channels:1,sample_rate:16000,bits_per_sample:16,sample_format:hound::SampleFormat::Int}).unwrap();
         for _ in 0..(seconds*16000.) as usize {out.write_sample(0i16).unwrap();}out.finalize().unwrap();
     }
-    fn timed(text:&str)->TimedText {TimedText{text:text.into(),cues:vec![Cue{start:0.2,end:0.8,text:text.into()}]}}
+    fn tone_wave(path:&Path,parts:&[(f64,bool)]) {
+        let mut out=hound::WavWriter::create(path,hound::WavSpec{channels:1,sample_rate:16000,bits_per_sample:16,sample_format:hound::SampleFormat::Int}).unwrap();
+        let mut index=0usize;
+        for &(seconds,audible) in parts {
+            for _ in 0..(seconds*16000.) as usize {
+                if audible {out.write_sample(((index as f64*0.08).sin()*11000.) as i16).unwrap();index+=1;} else {out.write_sample(0i16).unwrap();}
+            }
+        }
+        out.finalize().unwrap();
+    }
+    fn codex_settings()->Settings {
+        let mut settings=Settings::default();
+        settings.transcription_engine="cloud".into();
+        settings.active_stt_profile="codex-cli".into();
+        settings.stt_profiles=vec![crate::stt_providers::SttProfile{id:"codex-cli".into(),name:"Codex".into(),kind:crate::stt_providers::SttProviderKind::Codex,..Default::default()}];
+        settings
+    }
+    fn timed(text:&str)->TimedText {TimedText{text:text.into(),cues:vec![Cue{start:0.2,end:0.8,text:text.into()}],approximate:false}}
     #[test]
     fn paused_parts_use_encoded_duration_and_chunks_use_actual_audio_duration() {
         let root=root();let video=root.join("fixture.mp4");fs::write(&video,b"fixture").unwrap();
@@ -669,6 +710,41 @@ mod tests {
         let (files,_)=package(&store,&[video.clone()]).unwrap();let text=fs::read_to_string(&files[1]).unwrap();assert!(text.contains("00:00:02.545"));
         // Re-packaging must not strip the timestamps back to plain text.
         assert_eq!(text,fs::read_to_string(package(&store,&[video]).unwrap().0[1].clone()).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn subscription_text_without_segments_gets_approximate_timing_and_explicit_warning() {
+        let root=root();let video=root.join("video.mp4");fs::write(&video,b"fixture").unwrap();
+        let part=root.join("part-0000");fs::create_dir(&part).unwrap();let wav=part.join("speech-0000.wav");
+        tone_wave(&wav,&[(0.8,true),(1.2,false),(0.8,true)]);
+        let store=Store::open(Path::new(":memory:")).unwrap();store.put("settings",&codex_settings()).unwrap();
+        enqueue(&store,&video).unwrap();
+        let result=process_timed_with(&store,&video,|part,settings,rules|{
+            let value=serde_json::json!({"text":"Hola mundo. Segunda frase.","segments":[],"words":[]});
+            timed_part(&value,part,rules,settings)
+        }).unwrap();
+        assert_eq!(result.status,"ready");assert!(result.timing_complete);assert!(result.timing_approximate);assert_eq!(result.cues.len(),2);
+        assert!(result.cues.windows(2).all(|w|w[0].end<=w[1].start+0.000001));
+        let sidecar=fs::read_to_string(video.with_extension("transcript.txt")).unwrap();
+        assert!(sidecar.starts_with("Tiempos aproximados"),"{sidecar}");
+        assert!(sidecar.contains("] Hola mundo."));assert!(sidecar.contains("] Segunda frase."));
+        let (files,_)=package(&store,&[video.clone()]).unwrap();assert_eq!(fs::read_to_string(&files[1]).unwrap(),sidecar);
+        assert!(get(&store,&video).unwrap().timing_approximate);
+        // A provider that already returned real segments keeps them untouched.
+        let exact=serde_json::json!({"text":"Hola.","segments":[{"start":0.1,"end":0.5,"text":"Hola."}],"words":[]});
+        let timed=timed_part(&exact,&wav,&[],&codex_settings()).unwrap();assert!(!timed.approximate);assert_eq!(timed.cues[0].start,0.1);
+        // Providers with real timestamps never get synthetic cues when their timing is malformed.
+        let missing=serde_json::json!({"text":"Hola.","segments":[],"words":[]});
+        let timed=timed_part(&missing,&wav,&[],&Settings::default()).unwrap();assert!(timed.cues.is_empty());assert!(!timed.approximate);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn subscription_text_without_readable_audio_stays_plain_without_approximate_flag() {
+        let root=root();let missing=root.join("missing.wav");
+        let timed=timed_part(&serde_json::json!({"text":"Solo texto.","segments":[]}),&missing,&[],&codex_settings()).unwrap();
+        assert_eq!(timed.text,"Solo texto.");assert!(timed.cues.is_empty());assert!(!timed.approximate);
+        let transcript=Transcript{text:"Solo texto.".into(),cues:vec![],timing_complete:false,timing_approximate:true,..Default::default()};
+        assert_eq!(render_transcript(&transcript),"Solo texto.");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
