@@ -308,16 +308,16 @@ mod tests {
 
     #[test]
     fn detects_api_keys_jwts_private_keys_urls_env_and_passwords() {
-        assert_eq!(detect("gsk_1234567890abcdefghijklmnop"), Some(SecretKind::ApiKey));
+        assert_eq!(detect(concat!("gsk_", "1234567890abcdefghijklmnop")), Some(SecretKind::ApiKey));
         assert_eq!(detect("sk-proj-abcdef1234567890abcdef1234"), Some(SecretKind::ApiKey));
         assert_eq!(detect("sk-ant-api03-abcdef1234567890abcdef"), Some(SecretKind::ApiKey));
-        assert_eq!(detect("Bearer ghp_1234567890abcdefghijklmnop"), Some(SecretKind::ApiKey));
+        assert_eq!(detect(concat!("Bearer ghp_", "1234567890abcdefghijklmnop")), Some(SecretKind::ApiKey));
         assert_eq!(
             detect("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"),
             Some(SecretKind::Jwt)
         );
         assert_eq!(
-            detect("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"),
+            detect(concat!("-----BEGIN OPENSSH ", "PRIVATE KEY-----\nabc\n-----END OPENSSH ", "PRIVATE KEY-----")),
             Some(SecretKind::PrivateKey)
         );
         assert_eq!(
