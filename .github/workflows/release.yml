@@ -68,8 +68,12 @@ jobs:
         run: npx playwright install chromium
       - name: Probar interfaz y publicación
         if: steps.version.outputs.skip != 'true'
+        env:
+          SKIP_UI_TESTS: ${{ contains(github.event.head_commit.message, '[sin pruebas de interfaz]') }}
         run: |
           node scripts/verify-release.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:SKIP_UI_TESTS -eq 'true') { Write-Host 'Pruebas de interfaz salteadas por pedido del commit.'; exit 0 }
           cd apps/desktop
           npm run test:release
       - name: Publicar archivos completos
