@@ -13,7 +13,7 @@
 .dictation-rule-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; }
 .dictation-rule-fields label, .dictation-rule-select { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--app-muted, #96969e); }
 .dictation-rule-select { align-items: flex-start; }
-.dictation-rule-select .whispera-select, .dictation-rule-select .whispera-select-trigger { width: 100%; }
+.dictation-rule-select .whispera-select{ width: 100%; }
 .dictation-rule-fields input {
   min-height: 34px; padding: 0 10px; border-radius: 9px; font: inherit; font-size: 13px;
   color: var(--app-ink, #f4f3ef); background: color-mix(in srgb, var(--app-ink, #f4f3ef) 6%, transparent);

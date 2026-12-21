@@ -55,8 +55,6 @@ impl QueueWake {
     }
 }
 static WORK_WAKE: QueueWake = QueueWake::new();
-#[allow(dead_code)]
-pub fn wake() { WORK_WAKE.notify(); }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Transcript {
     pub status: String,

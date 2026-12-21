@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { Check, Mic, RotateCcw, Square } from "lucide-react";
 import OriginalFolder from "../vendor/components/ui/folder-component";

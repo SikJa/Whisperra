@@ -21,10 +21,7 @@ html[data-settings-shell=true],html[data-settings-shell=true] body,html[data-set
 .size-control input::-webkit-slider-thumb{appearance:none;width:16px;height:16px;margin-top:-5.5px;border-radius:50%;background:#ede7f6;border:2px solid var(--accent);box-shadow:0 2px 5px #0003}
 .size-control input::-moz-range-track{height:5px;border-radius:5px;background:#ffffff23}.size-control input::-moz-range-progress{height:5px;border-radius:5px;background:var(--accent)}.size-control input::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:#ede7f6;border:2px solid var(--accent)}
 .size-control-limits{display:flex;justify-content:space-between;font-size:10px;color:#808779;line-height:1.5}
-.desktop-app .desktop-sidebar{height:calc(100dvh - 54px);min-height:0;position:relative;top:0;overflow:hidden}
-.desktop-app .desktop-sidebar nav{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
-.desktop-sidebar>.desktop-brand,.desktop-sidebar>.sidebar-update,.desktop-sidebar>.sidebar-bottom{flex-shrink:0}
 .desktop-app .desktop-main{min-height:0;overflow:auto;overscroll-behavior:contain}
 .desktop-app,.desktop-app *{scrollbar-width:none}
 .desktop-app::-webkit-scrollbar,.desktop-app *::-webkit-scrollbar{display:none;width:0;height:0}
-@media(max-width:640px){.desktop-app .desktop-sidebar{height:calc(100dvh - 50px)}.window-chrome{padding-left:15px}}
+@media(max-width:640px){.window-chrome{padding-left:15px}}

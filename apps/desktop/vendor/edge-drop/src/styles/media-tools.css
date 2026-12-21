@@ -9,8 +9,3 @@
 .actions {max-width:calc(100% - 16px);flex-wrap:wrap;border-radius:12px;}
 .actions .act {width:25px;height:27px;}
 @media(prefers-reduced-motion:reduce) { .thumb-wrap,.wh-video-tile {transition:none;} }
-.wh-video-transcript-state { position:absolute;left:8px;top:8px;padding:4px 7px;border-radius:6px;background:rgba(0,0,0,.72);color:#fff;font-size:10px;pointer-events:none; }
-.wh-video-transcript { display:flex;flex-direction:column;gap:8px;font-size:12px; }
-.wh-video-transcript-note { margin:0;font-size:11px;opacity:.72; }
-.wh-video-transcript textarea { width:100%;box-sizing:border-box;resize:vertical;min-height:80px;background:rgba(127,127,127,.08);border:1px solid rgba(127,127,127,.2);border-radius:6px;color:inherit;padding:8px; }
-.wh-video-transcript button { display:flex;align-items:center;justify-content:center;gap:6px;padding:6px 10px;align-self:flex-end;border-radius:6px; }

@@ -23,14 +23,6 @@ pub fn open_path(app:&tauri::AppHandle,path:&Path)->Result<(),String>{
     if let Err(error)=result{app.state::<Editors>().contexts.lock().map_err(|_|"Editor ocupado")?.remove(&label);return Err(error.to_string());}Ok(())
 }
 #[tauri::command]
-pub async fn video_trim_open(id:String,app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{
-    if window.label()!="main"&&!window.label().starts_with("library"){return Err("Abrí el video desde el Portapapeles".into());}
-    tauri::async_runtime::spawn_blocking(move||{
-        let item=library::rows(&app.state::<Store>())?.into_iter().find(|item|item["id"]==id).ok_or("Video fuera del portapapeles")?;
-        let path=library::paths(&item["data"]).into_iter().find(|path|crate::library_media::is_video(path)).ok_or("Este elemento no contiene un video")?;open_path(&app,&path)
-    }).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
 pub fn video_trim_context(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<Context,String>{context(&app,window.label())}
 #[tauri::command]
 pub fn video_trim_close(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<(),String>{

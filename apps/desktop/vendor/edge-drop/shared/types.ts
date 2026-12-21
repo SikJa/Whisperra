@@ -14,25 +14,6 @@ export const MAX_STACK = 10
 /** Update behavior mode. See Settings.updateMode. */
 export type UpdateMode = 'auto' | 'notify' | 'off'
 
-const UPDATE_MODES: readonly UpdateMode[] = ['auto', 'notify', 'off']
-
-/**
- * Resolve the effective update mode. Prefers the stored updateMode; migrates
- * legacy autoUpdates booleans (true/missing -> 'auto', false -> 'notify') so
- * upgraders keep getting told about updates without anything downloading
- * behind their back. Pure 'off' is opt-in on the new selector.
- */
-export function resolveUpdateMode(s: Pick<Settings, 'updateMode' | 'autoUpdates'>): UpdateMode {
-  if (s.updateMode === 'auto' || s.updateMode === 'notify' || s.updateMode === 'off') {
-    return s.updateMode
-  }
-  return s.autoUpdates === false ? 'notify' : 'auto'
-}
-
-export function isUpdateMode(value: unknown): value is UpdateMode {
-  return (UPDATE_MODES as readonly unknown[]).includes(value)
-}
-
 /** How a clipboard bitmap was captured. Omitted on older persisted items. */
 export type ClipboardImageSource = 'screenshot' | 'image'
 export type VideoProcessing = { status:'processing'|'error'; seconds:number; directory:string; error?:string }
@@ -53,8 +34,6 @@ export type ItemData =
   | ({ kind: 'image' } & ClipboardImageFields)
   | { kind: 'image-collection'; images: ClipboardImageFields[] }
   | { kind: 'files'; paths: string[]; entries?: FileEntry[]; processing?:VideoProcessing }
-
-export type ItemKind = ItemData['kind']
 
 export type TypeFilter = 'all' | 'text' | 'links' | 'images' | 'files' | 'colors' | 'videos'
 
@@ -100,9 +79,6 @@ export interface ClipboardItemDto extends Omit<ClipboardItem, 'data'> {
   | { kind: 'image-collection'; images: Array<ClipboardImageFields & { preview: string; thumb?: string }> }
   | { kind: 'files'; paths: string[]; previews?: string[]; entries?: FileEntry[]; processing?:VideoProcessing }
 }
-
-/** Section the renderer groups items into. */
-export type ItemSection = 'pinned' | 'shelf'
 
 export type StickPosition = 'left' | 'right' | 'top'
 

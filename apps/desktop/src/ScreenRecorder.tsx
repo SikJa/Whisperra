@@ -2,7 +2,7 @@ import SykaColorPicker from './shared/ui/SykaColorPicker';
 import ReplaySettings from './ReplaySettings';
 import { FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
 import {shallowEqual} from './shallow-equal';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { native } from './client';
 import './screen-recorder.css';

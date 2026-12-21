@@ -1,11 +1,14 @@
 //! Device-free capture helpers, also tested on Windows without AppKit or a desktop.
+#[cfg(any(unix, test))]
 use std::{
     io::{self, Write},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Display { pub id: u32, pub x: i32, pub y: i32, pub scale: f64 }
+#[cfg(any(target_os = "macos", test))]
 impl Display {
     pub fn local_rect(self, x: i32, y: i32, width: u32, height: u32) -> Result<[f64; 4], String> {
         if !self.scale.is_finite() || self.scale <= 0. || width == 0 || height == 0 {
@@ -22,6 +25,7 @@ impl Display {
 }
 
 /// Swift delivers whole, interleaved stereo Float32 frames, never half a channel.
+#[cfg(any(target_os = "macos", test))]
 pub fn stereo_pcm(data: &[u8]) -> Option<Vec<i16>> {
     if data.len() % 8 != 0 { return None; }
     Some(data.chunks_exact(4).map(|bytes| {
@@ -72,6 +76,7 @@ fn wait_writable(fd: std::os::fd::RawFd, remaining: Duration) -> io::Result<()> 
     Ok(())
 }
 
+#[cfg(any(unix, test))]
 fn write_frame_with(
     output: &mut impl Write,
     frame: &[u8],
@@ -102,6 +107,7 @@ fn write_frame_with(
 
 /// The writer must be nonblocking. Finish an in-flight frame before EOF, but
 /// bound even a partial write so a stuck encoder cannot strand the capture thread.
+#[cfg(test)]
 pub fn write_frame(output: &mut impl Write, frame: &[u8], stop: &AtomicBool, timeout: Duration) -> io::Result<bool> {
     write_frame_with(output, frame, stop, timeout, |remaining| {
         std::thread::sleep(remaining.min(Duration::from_millis(1)));

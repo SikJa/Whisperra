@@ -1,6 +1,6 @@
 @font-face{font-family:Geist;src:url('./geist.woff2') format('woff2');font-weight:100 900;font-display:swap}
 .preview-flyout{background:linear-gradient(165deg,rgba(31,31,34,.93),rgba(24,24,27,.93) 60%,rgba(18,18,20,.95))!important;box-shadow:inset 0 0 0 1px #ffffff14!important;backdrop-filter:none!important}
-.blade,.blade :is(button,input,.item-content,.item-footer,.meta-time,.text-preview),.preview-flyout,.preview-flyout button{font-family:Geist,'Segoe UI',sans-serif!important}
+.blade,.blade :is(button,input,.item-content,.item-footer,.meta-time),.preview-flyout,.preview-flyout button{font-family:Geist,'Segoe UI',sans-serif!important}
 .blade .header:not(.header-horizontal){justify-content:space-between!important;gap:8px}
 .blade .search,.blade .search input{border-radius:12px!important}
 .blade .item-main{background-color:#ffffff09;border-radius:14px}

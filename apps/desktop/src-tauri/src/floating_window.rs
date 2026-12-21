@@ -338,39 +338,6 @@ pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     receive.recv().map_err(|e| e.to_string())?
 }
-/// Toggles `WS_EX_NOACTIVATE` on a floating popup window so passive overlays can
-/// temporarily accept keyboard focus (e.g. search inputs) and return to passive mode.
-#[cfg(target_os = "windows")]
-#[allow(dead_code)]
-pub fn set_activatable(window: &tauri::WebviewWindow, activatable: bool) -> Result<(), String> {
-    let window_copy = window.clone();
-    let passive = !activatable;
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    window
-        .run_on_main_thread(move || {
-            let result = window_copy.hwnd().map_err(|e| e.to_string()).and_then(|raw| {
-                let hwnd = HWND(raw.0);
-                unsafe {
-                    let _ = SetWindowSubclass(hwnd, Some(guard_popup), SUBCLASS_ID, usize::from(passive));
-                    let extended = extended_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32, passive);
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extended as isize);
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE,
-                    );
-                }
-                Ok(())
-            });
-            let _ = send.send(result);
-        })
-        .map_err(|e| e.to_string())?;
-    receive.recv().map_err(|e| e.to_string())?
-}
 #[cfg(target_os = "macos")]
 pub fn apply_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
     apply(window)
@@ -388,11 +355,6 @@ pub fn show_preserving_region(window: &tauri::WebviewWindow) -> Result<(), Strin
 #[cfg(target_os = "macos")]
 pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
-}
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-pub fn set_activatable(_window: &tauri::WebviewWindow, _activatable: bool) -> Result<(), String> {
-    Ok(())
 }
 
 #[cfg(target_os = "windows")]

@@ -1,12 +1,9 @@
-.updates-panel button,.update-banner button{display:inline-flex;align-items:center;gap:8px}
+.updates-panel button{display:inline-flex;align-items:center;gap:8px}
 .updates-panel h2{margin:0;font-size:20px}.updates-panel p{color:#b8b8be;line-height:1.5}
 .update-card{margin-top:20px;padding:20px;border:1px solid #ffffff20;border-radius:16px;background:#ffffff04}
 .update-card h3{margin-top:0}.update-card details{margin:16px 0}.update-card summary{cursor:pointer}
 .update-notes{white-space:normal;overflow-wrap:anywhere;color:#babac0;margin-top:12px;font-size:13px;line-height:1.5}
 .updates-panel{display:flex;flex-direction:column}
-.upstream-updates{margin-top:24px;padding-top:18px;border-top:1px solid #ffffff18;min-width:0}
-.upstream-updates h3{margin:0;font-size:15px}.upstream-updates h3 small{display:block;margin-top:5px;font-size:12px;font-weight:400;color:#96969e;overflow-wrap:anywhere}
-.upstream-updates p{font-size:13px;overflow-wrap:anywhere}.upstream-updates button{min-height:36px}.upstream-notes{max-width:70ch}
 .updates-panel[data-updating=true]>.form-row{order:-2}
 .updates-panel[data-updating=true] .update-progress-card{order:-1;margin-top:12px;padding:16px}
 .updates-panel[data-updating=true] .update-card{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px;padding:0;border:0;background:transparent}
@@ -15,12 +12,7 @@
 .updates-panel[data-updating=true] .update-install{margin:0}
 .updates-panel[data-updating=true] .update-stages{margin-top:14px;padding-top:12px}
 .update-install{margin-top:12px}.updates-panel progress{width:100%;margin:16px 0 8px;accent-color:var(--accent)}
-.updates-panel .update-error{color:#ffb7b7}.update-banner{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px 16px;margin-bottom:16px;border:1px solid #ffffff26;border-radius:12px;background:#ffffff06}
-.update-banner span{flex:1}.update-banner button{font-size:12px}
-.desktop-sidebar .sidebar-update{display:flex;align-items:center;gap:9px;width:100%;padding:11px 10px;margin:-7px 0 16px;border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);border-radius:12px;background:color-mix(in srgb,var(--accent) 10%,#10130f);color:#f4f3ef;text-align:left;cursor:pointer}
-.sidebar-update>span{flex:1;min-width:0}.sidebar-update strong{display:block;font-size:12px;font-weight:600}.sidebar-update small{display:block;margin-top:3px;font-size:11px;color:#b8b8be}.sidebar-update>svg{flex-shrink:0;color:var(--accent)}
-.desktop-sidebar .sidebar-update:hover{background:color-mix(in srgb,var(--accent) 17%,#10130f)}
-.sidebar-update:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.updates-panel .update-error{color:#ffb7b7}
 .update-progress-card{margin-top:20px;padding:22px;border:1px solid #ffffff18;border-radius:16px;background:linear-gradient(135deg,#ffffff06,#ffffff02)}
 .update-progress-heading{display:flex;align-items:center;gap:13px}.update-progress-heading>div{flex:1}.update-progress-heading strong{font-size:14px;font-weight:600}.update-progress-heading p{font-size:12px;margin:5px 0 0}
 .update-progress-icon{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);flex-shrink:0}
@@ -31,7 +23,7 @@
 .update-stages{display:flex;justify-content:space-between;gap:8px;margin:22px 0 0;padding:16px 0 0;border-top:1px solid #ffffff0c;list-style:none}.update-stages li{display:flex;align-items:center;gap:7px;font-size:11px;color:#777780}.update-stages li>span{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1px solid #ffffff16;font-size:10px}.update-stages li[data-state=active]{color:#f4f3ef}.update-stages li[data-state=active]>span{border-color:var(--accent);color:var(--accent)}.update-stages li[data-state=done]{color:#b8b8be}.update-stages li[data-state=done]>span{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent);border-color:transparent}
 .update-spinner{animation:update-spin 1.2s linear infinite}@keyframes update-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.update-spinner{animation:none}.update-progress-card progress::-webkit-progress-value{transition:none}}
-@media(max-width:640px){.desktop-sidebar .sidebar-update{padding:9px 0;justify-content:center}.sidebar-update>span,.sidebar-update>svg:last-child{display:none}.update-progress-card{padding:16px}.update-progress-heading{flex-wrap:wrap}.update-percentage{font-size:20px}}
+@media(max-width:640px){.update-progress-card{padding:16px}.update-progress-heading{flex-wrap:wrap}.update-percentage{font-size:20px}}
 /* Syka-style updates: one row per component, versions "actual → nueva", compact state. */
 .updates-panel .update-app-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px 14px;padding:16px 18px;border:1px solid #ffffff1a;border-radius:16px;background:linear-gradient(160deg,#ffffff08,#ffffff02)}
 .update-app-logo{width:40px;height:40px;border-radius:12px;flex-shrink:0}
@@ -43,11 +35,5 @@
 .updates-panel .update-card{position:relative;margin-top:14px;padding:18px 20px;border-color:color-mix(in srgb,var(--accent) 30%,#ffffff1a);background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 9%,transparent),#ffffff03)}
 .update-eyebrow{display:inline-flex;align-items:center;gap:6px;margin-bottom:8px;font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--accent)}
 .updates-panel .update-card h3{font-size:16px;margin:0 0 4px}
-.updates-panel .upstream-updates{margin-top:14px;padding:16px 18px;border:1px solid #ffffff14;border-radius:16px;background:#ffffff03}
-.upstream-updates h3{display:flex;align-items:center;gap:12px}
-.upstream-avatar{display:grid;place-items:center;width:32px;height:32px;flex-shrink:0;border-radius:10px;font-size:14px;font-weight:700;color:#d8cfe8;background:#ffffff10}
 @media(max-width:640px){.updates-panel .update-app-row{flex-wrap:wrap}.update-state{order:3}}
 /* Ver novedades: quiet, next to Buscar actualizaciones; out of the way while updating. */
-.updates-panel .update-whats-new{background:transparent;border-color:transparent;color:var(--app-muted,#b8b8be)}
-.updates-panel .update-whats-new:hover{color:var(--app-ink,#f4f3ef);background:#ffffff0d}
-.updates-panel[data-updating=true] .update-whats-new{display:none}

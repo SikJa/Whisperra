@@ -1,24 +1,15 @@
-.library-background-card { display: flex; flex-direction: column; gap: 12px; }
-.library-background-card .palette-trigger { width: 100%; justify-content: space-between; }
-.palette-tabs { display: flex; gap: 4px; }
-.palette-tabs button { border: 0; border-radius: 6px; padding: 8px; color: #ddd; background: #292929; cursor: pointer; }
-.palette-tabs button[aria-pressed="true"] { background: #ededed; color: #171717; }
 .palette-popover[data-entering] { animation: library-palette-in 160ms var(--ease-out); }
 .palette-popover[data-exiting] { animation: library-palette-in 120ms var(--ease-out) reverse; }
 @keyframes library-palette-in { from { opacity: 0; transform: translateY(5px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
-:root[data-library-color] .settings-shelf-track,
-:root[data-library-color] .settings-shelf,
-:root[data-library-color] .settings-view { background: var(--bg-1); }
 
-:root[data-library-color] :is(.search,.item,.preview,.setting-card,.settings-shelf-card,.settings-tab-btn,.settings-header-pill,.pill,.actions-pill,.item-toolbar,.footer-capsule,.footer-back-pill,.text-btn,.scroll-top-btn,.toast,.hotkey-keycap) { background-color: var(--bg-card); }
-:root[data-library-color] :is(.item:hover,.settings-tab-btn:hover,.pill:hover,.act:hover,.footer-back-pill:hover,.text-btn:hover) { background-color: var(--bg-card-hover); }
-:root[data-library-color] :is(.preview,.link-card-body,.single-file-name,.fluid-row-name,.horizontal-subitem-name,.setting-title,.shelf-card-title,.empty .title,.search input) { color: var(--text-primary); }
-:root[data-library-color] :is(.meta,.meta-time,.meta-hit-count,.meta-detail,.kind-badge,.link-card-top,.link-card-domain,.link-card-url,.link-card-icon,.fluid-row-sub,.horizontal-subitem-sub,.bundle-more-label,.setting-desc,.setting-group-label,.setting-section-divider-text,.shelf-section-divider-text,.section-label,.pinned-header-left,.recent-label-text,.empty .hint,.search .search-icon,.footer .count,.footer-capsule-count) { color: var(--text-secondary); }
+:root[data-library-color] :is(.search,.item,.preview,.pill,.actions-pill,.text-btn,.scroll-top-btn,.toast,.hotkey-keycap) { background-color: var(--bg-card); }
+:root[data-library-color] :is(.item:hover,.pill:hover,.act:hover,.text-btn:hover) { background-color: var(--bg-card-hover); }
+:root[data-library-color] :is(.preview,.link-card-body,.single-file-name,.fluid-row-name,.horizontal-subitem-name,.empty .title,.search input) { color: var(--text-primary); }
+:root[data-library-color] :is(.meta,.meta-time,.link-card-top,.link-card-domain,.link-card-url,.link-card-icon,.fluid-row-sub,.horizontal-subitem-sub,.bundle-more-label,.section-label,.pinned-header-left,.recent-label-text,.empty .hint,.search .search-icon,.footer .count) { color: var(--text-secondary); }
 :root[data-library-color] .search input::placeholder { color: var(--text-secondary); }
-:root[data-library-color] :is(.act,.icon-btn,.text-btn,.footer-capsule-btn,.footer-back-pill,.settings-tab-btn,.settings-header-pill,.pill,.bundle-collapse-hit,.bundle-collapse-btn,.slider-label-btn,.version-changelog-link,.subtle-quit-btn) { color: var(--text-primary); }
-:root[data-library-color] :is(.settings-tab-btn.active,.settings-header-pill.active,.pill.active,.slider-label-btn.active) { color: var(--bg-1); background-color: var(--text-primary); }
-:root[data-library-color] .filter-chip { --jf-active: var(--text-primary); --jf-text: var(--text-secondary); }
+:root[data-library-color] :is(.act,.icon-btn,.text-btn,.pill,.bundle-collapse-hit,.bundle-collapse-btn) { color: var(--text-primary); }
+:root[data-library-color] :is(.pill.active) { color: var(--bg-1); background-color: var(--text-primary); }
 /* Action pills retain their dark surface in every theme. Their ink belongs to
    that surface, not to the shelf background behind it. */
 :root[data-library-color] .actions .act { color:#f4f4f4; }
@@ -26,8 +17,6 @@
 :root[data-library-color] .actions .act.active { color:#ffffff; }
 :root[data-library-color] .actions .act.danger:hover { color:#f87171; }
 :root[data-library-color] .actions .act:focus-visible { outline:2px solid #ffffff; outline-offset:-2px; }
-:root[data-library-color] .footer-capsule { color:var(--text-primary); border:1px solid var(--edge-strong); }
-:root[data-library-color] :is(.filter-chip.active,.filter-chip[data-on="true"]) .filter-chip__skin { color: var(--bg-1); background-color: var(--text-primary); }
 
 @media (prefers-reduced-motion: reduce) {
   .palette-popover[data-entering],.palette-popover[data-exiting] { animation: none; }

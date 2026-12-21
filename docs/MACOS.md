@@ -13,6 +13,16 @@ Windows ni cambia su canal de actualizaciones. No hubo acceso a una Mac fisica:
 compilar y ejecutar tests en GitHub no demuestra que el microfono, los monitores,
 el foco y el arrastre funcionen en todas las aplicaciones reales.
 
+> **Source after beta 6 / Código posterior a la beta 6.** The app is now named **Whisperra**.
+> The current branch builds the local engine with Metal on macOS and adds the new providers
+> (OpenAI, Deepgram, ElevenLabs, Codex and Claude; Claude credentials are read from the Keychain
+> first), the dictation pill and the redesigned settings. None of this is in beta 6 or has been
+> validated on a physical Mac yet. The rest of this page describes beta 6.
+>
+> La app ahora se llama **Whisperra**. El código actual compila el motor local con Metal en macOS
+> y suma los proveedores nuevos, la píldora de dictado y la configuración rediseñada. Nada de esto
+> está en la beta 6 ni se validó todavía en una Mac física. El resto de esta página describe la beta 6.
+
 ## Install / Instalar
 
 Current preview / Beta actual: **0.3.0-beta.6**.

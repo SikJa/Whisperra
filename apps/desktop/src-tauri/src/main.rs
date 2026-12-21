@@ -743,12 +743,6 @@ async fn import_groq_key(window: tauri::WebviewWindow, path: String) -> Result<(
 fn copy_text(text: String, app: tauri::AppHandle) -> Result<(), String> {
     app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
-#[tauri::command]
-async fn open_recorder(app: tauri::AppHandle, visible: Option<bool>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || prepare_recorder(app, visible.unwrap_or(true)))
-        .await
-        .map_err(|e| e.to_string())?
-}
 fn show_recorder(app: tauri::AppHandle) -> Result<(), String> {
     RECORDER_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
     prepare_recorder(app, true)
@@ -1371,7 +1365,6 @@ async fn open_recording_details(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
 async fn open_import(app: tauri::AppHandle) -> Result<(), String> {
     open_settings_view(app, Some("import"), Some("file-import-open"))
 }
@@ -1594,7 +1587,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             permissions::platform_permissions, permissions::platform_request_permission,
             replay::replay_preferences, replay::replay_status, replay::replay_create_folder, replay::replay_save_preferences, replay::replay_save,
-            video_trim::video_trim_open, video_trim::video_trim_context, video_trim::video_trim_close, video_trim::video_trim_save,
+            video_trim::video_trim_context, video_trim::video_trim_close, video_trim::video_trim_save,
             tray::tray_menu_state, tray::tray_menu_ready, tray::tray_menu_fit, tray::tray_menu_action,
             updates::updater_status, updates::updater_check, updates::updater_install,
             library::library_state,
@@ -1709,12 +1702,10 @@ fn main() {
             convert::reveal_file_conversion,
             import_legacy,
             import_groq_key,
-            open_recorder,
             open_settings,
             open_updates,
             settings_window_action,
             open_recording_details,
-            open_import,
             copy_text,
             toggle_recorder,
             floating_window::recorder_region,

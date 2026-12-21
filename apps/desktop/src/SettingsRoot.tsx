@@ -22,7 +22,6 @@ import * as api from "./client";
 import { SetupGate } from './Onboarding';
 import { LocalEngine } from "./LocalEngine";
 import { SttProviders, resolveActiveSttProfile } from "./SttProviders";
-import { WhatsNewHost } from "./whats-new/WhatsNewHost";
 import { MicrophoneSelect } from './MicrophoneSelect';
 import { ShortcutSettings, CaptureHistory } from './CaptureSettings';
 const LibrarySettings=React.lazy(()=>import('./LibrarySettings'));
@@ -170,7 +169,6 @@ function SettingsApp({route,setRoute,home}:{route:Route;setRoute:(route:Route|'h
   };
   return <div className="desktop-app wr06" data-page={home?"home":route}>
     <SettingsBackdrop settings={data.settings}/>
-    {!demo&&<WhatsNewHost version={updater.status.currentVersion} onOpenSettings={section=>navigate(section)}/>}
     <QuickSettings data={data} routes={routes} patch={patch} active={home?"home":route}
       navigate={navigate} update={updater.status.version} openRecorder={api.native?()=>void run(()=>invoke("toggle_recorder"),""):undefined} onHotkeysSaved={()=>void refresh()} status={<>{autosave.error&&<AutoSaveStatus save={autosave}/>}{home&&message&&<p role="status">{message}</p>}</>}/>
     <div hidden={home} style={home?{display:"none"}:undefined} ref={mainContent} className="desktop-main" role="region" aria-label="Contenido de configuración" tabIndex={0}>

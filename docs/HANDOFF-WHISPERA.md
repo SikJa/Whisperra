@@ -1,7 +1,14 @@
 # Whispera v2 — Handoff y contexto completo
 
 Documento de continuidad para retomar el trabajo de Whispera v2 en el chat original.
-Fecha: 2026-12-18. Rama actual: `v2/engine-and-ui`. Último commit: `7323dc7` (los cambios de esta fase están sin commitear).
+Fecha: 2026-12-18. Rama actual: `v2/engine-and-ui`. Último commit al escribirlo: `7323dc7`.
+
+> Estado al 2026-12-20: los cambios de la Fase 3C quedaron commiteados en `e45d2f7`, y el
+> rediseño de Configuración, la píldora de dictado, la rotación de claves y los respaldos de
+> transcripción de archivos en `50f2b0b`. La app ahora se muestra como **Whisperra**; el
+> identificador, el ejecutable y la carpeta de datos siguen usando `whispera`. La documentación
+> para usuarios está en `README.md`, `README.en.md` y `docs/PRIVACY.md`; este documento queda
+> como contexto técnico de esa fase.
 
 ---
 
@@ -14,12 +21,13 @@ Fecha: 2026-12-18. Rama actual: `v2/engine-and-ui`. Último commit: `7323dc7` (l
 
 ### Entornos de compilación en esta máquina
 
-Los binarios de Rust están fuera del PATH por defecto. Antes de correr `cargo`:
+Si Rust está instalado fuera de la ubicación por defecto, apuntá `CARGO_HOME`, `RUSTUP_HOME`
+y `PATH` a esa instalación antes de correr `cargo`:
 
 ```powershell
-$env:CARGO_HOME = "B:\Herramientas de compilacion\Rust\cargo"
-$env:RUSTUP_HOME = "B:\Herramientas de compilacion\Rust\rustup"
-$env:PATH = "B:\Herramientas de compilacion\Rust\cargo\bin;C:\Users\CHAMP\.cargo\bin;$env:PATH"
+$env:CARGO_HOME = "<carpeta de cargo>"
+$env:RUSTUP_HOME = "<carpeta de rustup>"
+$env:PATH = "<carpeta de cargo>\bin;$env:PATH"
 ```
 
 Comandos usados:

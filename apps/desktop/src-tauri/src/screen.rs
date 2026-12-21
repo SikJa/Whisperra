@@ -1492,11 +1492,6 @@ fn selection_stage(screen: &Screen, name: &str) {
         stages.push(format!("{name} {}", started.elapsed().as_millis()));
     }
 }
-/// Kept for compatibility; selection and FFmpeg probes run lazily on first use so startup spawns zero background processes or capture WebViews.
-#[allow(dead_code)]
-pub fn warm_selectors(_app: &tauri::AppHandle) -> Result<(), String> {
-    Ok(())
-}
 #[tauri::command]
 pub async fn screen_select(app: tauri::AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || select(&app))

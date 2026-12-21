@@ -237,6 +237,7 @@ fn timestamp(seconds: f64) -> String {
     let ms = (seconds.max(0.) * 1000.).round() as u64;
     format!("{:02}:{:02}:{:02}.{:03}",ms/3_600_000,ms/60_000%60,ms/1000%60,ms%1000)
 }
+#[cfg(test)]
 pub fn render(text: &str, cues: &[Cue], complete: bool) -> String {
     render_timed(text, cues, complete, false)
 }

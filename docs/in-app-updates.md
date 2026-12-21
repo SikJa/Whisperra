@@ -1,14 +1,14 @@
-# Actualizaciones de Whispera
+# Actualizaciones de Whisperra
 
-La app consulta una sola fuente: las releases de SikJa/Whispera, verificadas con nuestra clave
+La app (antes Whispera) consulta una sola fuente: las releases de SikJa/Whispera, verificadas con nuestra clave
 de firma. La consulta de publicaciones de Whispera-K se retiró: ya no aparece en
 Configuración ni consulta GitHub en segundo plano.
 
 Implementado desde 0.2.15 para Windows x64.
 
-Configuración → Actualizaciones muestra la versión instalada, los cambios disponibles y «Actualizar y reiniciar». También se accede desde el menú de bandeja, que muestra la versión nueva cuando hay una actualización. La app consulta al iniciar y cada cinco minutos; la instalación siempre requiere pulsar el botón.
+Configuración → Actualizaciones muestra la versión instalada, los cambios disponibles y «Actualizar y reiniciar». También se accede desde el menú de la bandeja, que cambia a «Actualizar Whisperra» cuando hay una versión nueva, y desde el botón de actualización que aparece en la barra lateral de Configuración. La app consulta al iniciar y después cada 30 minutos (más seguido si la consulta anterior falló); la instalación siempre requiere pulsar el botón.
 
-El instalador se descarga desde las releases de este repositorio mediante HTTPS y se verifica con la firma oficial de Tauri. Antes de instalar, se respalda SQLite y se conserva la carpeta de instalación. Whispera vuelve a abrirse al terminar. La clave Groq permanece en el almacén de credenciales de Windows.
+El instalador se descarga desde las releases de este repositorio mediante HTTPS y se verifica con la firma oficial de Tauri. Antes de instalar, se respalda SQLite y se conserva la carpeta de instalación. La app vuelve a abrirse al terminar. Las claves de los proveedores permanecen en el almacén de credenciales de Windows.
 
 No instala durante dictado, transcripción, captura abierta o video. Comprueba de nuevo después de descargar, por si comenzó otro trabajo mientras tanto. Durante la instalación se bloquea el inicio de trabajo nuevo. Los respaldos quedan en `update-backups`, junto a la base de datos del perfil.
 
@@ -28,7 +28,7 @@ El workflow habitual de pruebas puede compilar instaladores sin firma; esos arch
 
 La clave pública está incluida en la configuración. La privada está fuera del repo y como secreto cifrado de GitHub. Conservarla: perderla impediría firmar actualizaciones reconocidas por las versiones instaladas. Los archivos `.key` están excluidos del repositorio.
 
-Para pasar desde versiones anteriores de SikJa o desde Whispera-K, instalar una vez el instalador de SikJa/Whispera 0.2.23. Las firmas de ambos repositorios son independientes: no cambiar solamente la URL de actualizaciones sin cambiar la clave publica mediante una instalacion de confianza. Desde esta version, las siguientes actualizaciones de SikJa se ofrecen dentro de Whispera.
+Para pasar desde versiones anteriores de SikJa o desde Whispera-K, instalar una vez el instalador de SikJa/Whispera 0.2.23 o posterior. Las firmas de ambos repositorios son independientes: no cambiar solamente la URL de actualizaciones sin cambiar la clave publica mediante una instalacion de confianza. Desde esta version, las siguientes actualizaciones de SikJa se ofrecen dentro de Whispera.
 
 ## Validación
 
@@ -36,7 +36,7 @@ La prueba nativa descarga una pequeña fixture firmada por HTTP local y rechaza 
 
 Referencia oficial: https://v2.tauri.app/plugin/updater/
 
-Desde 0.2.17, la disponibilidad aparece debajo de la marca en la barra lateral. Si Configuración está oculta o minimizada, la app la abre una vez por versión detectada, esperando a que finalicen dictados, transcripciones, capturas y videos activos. La consulta periódica no es una notificación instantánea ni instala automáticamente.
+Si Configuración está oculta o minimizada, la app la abre una vez por versión detectada, esperando a que finalicen dictados, transcripciones, capturas y videos activos. La consulta periódica no es una notificación instantánea ni instala automáticamente.
 # Mensaje breve para cada versión
 
 Antes de publicar, redactar con el dueño del proyecto el texto de `docs/update-message.txt`. Admite hasta 280 caracteres y cuatro líneas. La publicación usa ese mensaje en `latest.json`, separado del detalle completo del release en GitHub. La app muestra el mensaje sin scroll interno; los manifiestos antiguos con notas largas se resumen para que no ocupen toda la pantalla.

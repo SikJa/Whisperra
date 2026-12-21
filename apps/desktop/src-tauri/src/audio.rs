@@ -764,6 +764,7 @@ pub fn materialize_memory(
 }
 // Work only on a derived WAV. Never rewrite the durable microphone PCM.
 // Ok(None) means nothing audible: uploading it only makes Whisper invent words.
+#[cfg(test)]
 pub fn trimmed_copy(path: &Path) -> Result<Option<PathBuf>, String> {
     let mut reader = hound::WavReader::open(path).map_err(|e| e.to_string())?;
     let spec = reader.spec();

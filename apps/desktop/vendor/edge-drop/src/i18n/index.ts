@@ -1,7 +1,6 @@
 import { es, LANGUAGES } from './translations'
 
 // The desktop shelf is always presented in Spanish.
-export function getResolvedLanguage(): string { return 'es' }
 
 function getNestedProp(obj: any, path: string): string | undefined {
   const parts = path.split('.')
@@ -30,5 +29,5 @@ export function t(path: string, params?: Record<string, string | number>): strin
 }
 
 
-const spanish = { t, language: 'es', resolvedLang: 'es', languages: LANGUAGES.filter(l => l.code === 'es') }
+const spanish = { t, language: 'es', resolvedLang: 'es', languages: LANGUAGES }
 export function useTranslation() { return spanish }

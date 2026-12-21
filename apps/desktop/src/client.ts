@@ -82,25 +82,6 @@ export async function saveRules(rules: Rule[], expectedRules: Rule[]) {
   if (native) await invoke("save_rules", { rules, expectedRules }); else { preview.rules = rules; persist(); }
 }
 export async function saveKey(key: string) { if (!native) throw Error("La clave solo se guarda desde la app nativa, nunca en esta vista previa."); await invoke("save_api_key", { key }); }
-export async function transcribeFile() {
-  if (!native) throw Error("La transcripción de archivos requiere la app nativa.");
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const path = await open({ multiple: false, filters: [{ name: "Audio", extensions: ["wav", "mp3", "m4a", "ogg", "opus", "webm", "flac", "aac", "wma", "mp4", "mkv", "mov", "avi"] }] });
-  if (!path) return;
-  return invoke<string>("transcribe_file", { path });
-}
-export async function importLegacy() {
-  if (!native) throw Error("La importación requiere la app nativa.");
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const path = await open({ directory: true, multiple: false, title: "Seleccionar carpeta .local de Whispera anterior" });
-  if (path) return invoke<string>("import_legacy", { path });
-}
-export async function importKey() {
-  if (!native) throw Error("La importación requiere la app nativa.");
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const path = await open({ directory: true, multiple: false, title: "Seleccionar carpeta .local de Whispera anterior" });
-  if (path) await invoke("import_groq_key", { path });
-}
 export async function sttProfileStatuses(): Promise<SttProfileStatus[]> {
   if (!native) return [];
   const res = await invoke<SttProfileStatus[]>("stt_profile_statuses");

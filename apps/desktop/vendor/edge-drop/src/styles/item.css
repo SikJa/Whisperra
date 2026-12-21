@@ -173,26 +173,7 @@
   letter-spacing: 0.01em;
 }
 
-.meta .meta-detail {
-  white-space: nowrap;
-}
 
-.meta-hit-count {
-  white-space: nowrap;
-  font-size: calc(10.5px * var(--font-scale, 1));
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.7);
-  background: rgba(255, 255, 255, 0.08);
-  padding: 0.5px 4.5px;
-  border-radius: 4px;
-  letter-spacing: 0.02em;
-}
-
-.meta-copied {
-  white-space: nowrap;
-  font-weight: 600;
-  color: #ffffff;
-}
 
 .meta-time {
   margin-left: auto;
@@ -300,15 +281,6 @@
   filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.35));
 }
 
-.kind-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: rgba(255, 255, 255, 0.65);
-}
-.kind-badge.url {
-  color: rgba(255, 255, 255, 0.9);
-}
 
 /* Clean Professional Link Card */
 .link-card {
@@ -602,13 +574,6 @@
   cursor: pointer; /* click = expand/collapse */
 }
 
-/* Collapsed bundle preview stack graphic */
-.bundle-preview {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 
 .fluid-bundle {
   width: 100%;
@@ -641,27 +606,7 @@
   pointer-events: auto;
 }
 
-.fluid-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
-  gap: 0;
-  width: 100%;
-  padding-top: 8px;
-  padding-bottom: 8px;
-  border-radius: 8px;
-  overflow: hidden;
-}
 
-.fluid-grid-img {
-  width: 100%;
-  aspect-ratio: 1;
-  object-fit: cover;
-  cursor: grab;
-  border: 1px solid rgba(255, 255, 255, 0.05);
-}
-.fluid-grid-img:active {
-  cursor: grabbing;
-}
 
 .fluid-list {
   display: flex;
@@ -926,9 +871,6 @@
   color: #fff;
 }
 
-.bundle-actions-label {
-  font-weight: 500;
-}
 
 .actions-pill {
   display: flex;
@@ -940,48 +882,8 @@
   box-shadow: none;
 }
 
-/* Interactive Onboarding Tutorial Banner styling */
-.tutorial-banner {
-  margin: 16px 16px 8px 16px;
-  padding: 14px 16px;
-  background: var(--bg-card);
-  border: none;
-  border-radius: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-}
 
-.tutorial-title {
-  font-size: calc(10px * var(--font-scale, 1));
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: rgba(255, 255, 255, 0.4);
-}
 
-.tutorial-instruction {
-  font-size: calc(13px * var(--font-scale, 1));
-  line-height: 1.45;
-  color: rgba(255, 255, 255, 0.95);
-  font-weight: 500;
-}
-
-.tutorial-highlight {
-  animation: pulse-glow 1.5s infinite alternate;
-  border-color: rgba(255, 255, 255, 0.6) !important;
-  background: rgba(255, 255, 255, 0.12) !important;
-}
-
-@keyframes pulse-glow {
-  from {
-    box-shadow: 0 0 4px rgba(255, 255, 255, 0.1);
-  }
-  to {
-    box-shadow: 0 0 12px rgba(255, 255, 255, 0.4);
-  }
-}
 
 /* ------------------------------------------------------------------ */
 /* Horizontal Dock Mode Card Styles                                   */
@@ -1165,8 +1067,7 @@
   margin-left: -40px;
 }
 
-.list.horizontal .item.is-image .item-content,
-.list.horizontal .item:has(.thumb-wrap) .item-content {
+.list.horizontal .item:has(.thumb-wrap) .item-content{
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1549,52 +1450,22 @@
   color: #000000;
 }
 
-.item.is-color-card.is-light-color .item-footer,
-.item.is-color-card.is-light-color .meta,
-.item.is-color-card.is-light-color .meta-time,
-.item.is-color-card.is-light-color .meta-detail,
-.item.is-color-card.is-light-color .meta-hit-count {
+.item.is-color-card.is-light-color .item-footer,.item.is-color-card.is-light-color .meta,.item.is-color-card.is-light-color .meta-time{
   color: rgba(0, 0, 0, 0.62) !important;
 }
 
-.item.is-color-card.is-light-color .kind-badge {
-  color: rgba(0, 0, 0, 0.62) !important;
-  background: transparent !important;
-}
 
-.item.is-color-card.is-light-color .meta-hit-count {
-  background: rgba(0, 0, 0, 0.08);
-}
-
-.item.is-color-card.is-light-color .meta-copied {
-  color: #059669 !important;
-}
 
 /* Dark color card contrast (white text, light footer) */
 .item.is-color-card.is-dark-color .color-swatch-code {
   color: #ffffff;
 }
 
-.item.is-color-card.is-dark-color .item-footer,
-.item.is-color-card.is-dark-color .meta,
-.item.is-color-card.is-dark-color .meta-time,
-.item.is-color-card.is-dark-color .meta-detail,
-.item.is-color-card.is-dark-color .meta-hit-count {
+.item.is-color-card.is-dark-color .item-footer,.item.is-color-card.is-dark-color .meta,.item.is-color-card.is-dark-color .meta-time{
   color: rgba(255, 255, 255, 0.68) !important;
 }
 
-.item.is-color-card.is-dark-color .kind-badge {
-  color: rgba(255, 255, 255, 0.68) !important;
-  background: transparent !important;
-}
 
-.item.is-color-card.is-dark-color .meta-hit-count {
-  background: rgba(255, 255, 255, 0.10);
-}
-
-.item.is-color-card.is-dark-color .meta-copied {
-  color: #34d399 !important;
-}
 
 /* Swatch Layout */
 .color-swatch-content {

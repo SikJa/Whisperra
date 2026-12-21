@@ -85,6 +85,7 @@ pub fn discard(root: &Path, id: &str) -> Result<(), String> {
     fs::remove_dir_all(&folder).map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 pub fn remember_microphone(part: &Path, rate: u32, channels: u16) -> Result<(), String> {
     remember_format(part, "microphone", rate, channels)
 }

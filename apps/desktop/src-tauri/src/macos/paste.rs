@@ -33,11 +33,6 @@ pub fn restore_and_paste(target: Target) -> Result<(), String> {
     restore(target, None)
 }
 
-#[allow(dead_code)]
-pub fn restore_and_paste_text(target: Target, expected: &str) -> Result<(), String> {
-    restore(target, Some(expected))
-}
-
 impl Target {
     /// Per-application rules are matched by executable name, which macOS targets do not carry.
     pub fn process_name(&self) -> Option<String> {

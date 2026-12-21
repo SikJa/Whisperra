@@ -215,16 +215,6 @@
   border-radius: 10px;
 }
 .file-format-field label { min-width: 0; font-size: 14px; }
-.desktop-app .file-format-field .whispera-select-trigger {
-  max-width: 100%;
-  min-height: 33px;
-  padding-inline: 8px;
-  border: 1px solid var(--file-edge);
-  border-radius: 8px;
-  background: var(--app-surface);
-  color: var(--app-ink);
-  font: inherit;
-}
 
 .file-transcript { padding: 14px 16px 0; }
 .file-transcript .file-tool-heading { margin: 0 0 12px; }

@@ -60,21 +60,7 @@ svg {
   overflow: visible;
 }
 
-.blade,
-.item,
-.item-main,
-.filter-segmented-track,
-.act,
-.icon-btn,
-.preview-flyout,
-.indicator-flyout,
-.settings-sheet,
-.pinned-count-badge,
-.thumb-wrap,
-.thumb,
-.kind-badge,
-.copy-curve-container,
-.style-card {
+.blade,.item,.item-main,.filter-segmented-track,.act,.icon-btn,.preview-flyout,.pinned-count-badge,.thumb-wrap,.thumb,.copy-curve-container{
   -webkit-background-clip: padding-box;
   background-clip: padding-box;
 }
@@ -103,8 +89,7 @@ a {
 }
 
 /* Draggable surfaces opt into dragging only when explicitly marked draggable */
-.item-main[draggable="true"],
-.file-row {
+.item-main[draggable="true"]{
   -webkit-user-drag: element;
 }
 

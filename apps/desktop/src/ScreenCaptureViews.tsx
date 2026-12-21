@@ -1,7 +1,6 @@
 import {lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {emitTo,type UnlistenFn} from '@tauri-apps/api/event';
-import {Monitor} from 'lucide-react';
 import type {Settings} from './client';
 import {listenCapture as listen} from './capture-events';
 import {showWhenReady} from './screen-ready';

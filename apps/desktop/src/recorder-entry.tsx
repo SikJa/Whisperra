@@ -1,5 +1,5 @@
 // Dedicated light entry for the floating dictation indicator: avoids loading
-// Settings, Onboarding, ScreenEditor, VideoTrim, WhatsNew and react-aria.
+// Settings, Onboarding, ScreenEditor, VideoTrim and react-aria.
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/instrument-sans";
 import FloatingRecorder from "./FloatingRecorder";

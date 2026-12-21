@@ -5,13 +5,5 @@
 .indicator-artwork[data-compact=true]{width:32px;height:32px;flex:none}
 .indicator-artwork[data-kind=camera][data-compact=true]{width:40px;height:40px}
 .float-rig[data-artwork=metallic]{--folder-ink:var(--metallic-ink,#f4f4f6)}
-.appearance-indicators{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
-.appearance-indicators .indicator-artwork{width:100px;height:90px}
-.capture-hud.capture-line-hud .capture-hud-controls{gap:2px;padding:0 3px}
-.capture-hud.capture-line-hud .capture-hud-time{gap:5px;margin-right:2px;flex:0 0 auto;white-space:nowrap}
-.capture-hud-controls .indicator-artwork[data-kind=camera][data-compact=true]{width:32px;height:30px}
-:root .capture-image-actions button{width:30px}
-:root .capture-image-actions .capture-copy{width:auto;min-width:74px;display:flex;flex-shrink:0;padding:0 8px;gap:5px;font-size:11px;white-space:nowrap;color:inherit;background:transparent;border-color:#ffffff26}
-:root .capture-image-actions .capture-copy:hover{background:#ffffff18;border-color:#ffffff40}
 @keyframes indicator-breathe{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
-@media(prefers-reduced-motion:reduce){.indicator-artwork[data-active=true] img,.indicator-artwork[data-active=true] .indicator-tint{animation:none}}
+@media(prefers-reduced-motion:reduce){.indicator-artwork[data-active=true] img{animation:none}}

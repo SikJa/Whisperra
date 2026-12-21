@@ -586,10 +586,6 @@ mod platform {
         false
     }
 
-    #[allow(dead_code)]
-    pub fn capture(hwnd: isize, pid: u32) -> Option<Tracked> {
-        capture_context(hwnd, pid, CaptureFlags::default()).field
-    }
     pub fn capture_context(hwnd: isize, pid: u32, flags: CaptureFlags) -> Captured {
         start();
         let empty = || Captured { field: None, tab: None };

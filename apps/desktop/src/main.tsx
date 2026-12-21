@@ -10,7 +10,6 @@ const ScreenInk = React.lazy(() => import('./ScreenEditor').then(m => ({ default
 const ScreenTools = React.lazy(() => import('./ScreenEditor').then(m => ({ default: m.ScreenTools })));
 const ScreenHud = React.lazy(() => import('./ScreenEditor').then(m => ({ default: m.ScreenHud })));
 const DocksPreview = React.lazy(() => import('./DocksPreview'));
-const WhatsNewPreview = React.lazy(() => import('./whats-new/WhatsNewPreview'));
 const VideoTrim = React.lazy(() => import('./VideoTrim'));
 const ScreenFrozen = React.lazy(() => import('./ScreenFrozen'));
 const SoundLab = React.lazy(() => import("./SoundLab"));
@@ -25,7 +24,7 @@ if (view === "record") document.documentElement.dataset.floating = "true";
 if(api.native&&view!=='screen-freeze'){ const stopHeartbeat=startHeartbeat(); import.meta.hot?.dispose(stopHeartbeat); }
 createRoot(document.getElementById("root")!).render(
   <Suspense fallback={null}>
-    {view === 'whats-new-preview' ? <WhatsNewPreview/> : view === 'docks-preview' ? <DocksPreview/> : view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot initialRoute={view==='import'?'file-import':view==='updates'?'updates':'home'}/>}
+    {view === 'docks-preview' ? <DocksPreview/> : view === 'video-trim' ? <VideoTrim/> : view === 'screen-freeze' ? <ScreenFrozen/> : view === 'screen-select' ? <ScreenOverlay /> : view === 'screen-ink' ? <ScreenInk/> : view === 'screen-hud' ? <ScreenHud/> : view === 'screen-tools' ? <ScreenTools/> : view === 'screen-indicator' ? <ScreenIndicator /> : view === "sounds" ? <SoundLab /> : view === "recorder" ? <RecorderPreview /> : view === "record" ? <FloatingRecorder /> : view === "details" ? <Recorder /> : <SettingsRoot initialRoute={view==='import'?'file-import':view==='updates'?'updates':'home'}/>}
   </Suspense>
 );
 

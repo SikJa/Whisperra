@@ -292,10 +292,6 @@ mod platform {
         // so hiding our window never races Ctrl+V against the target app's WM_ACTIVATE.
         restore_and_paste_checked(target, None, false, PasteOptions::default()).map(|_| ())
     }
-    #[allow(dead_code)]
-    pub fn restore_and_paste_text(target: Target, expected: &str) -> Result<(), String> {
-        restore_and_paste_checked(target, Some(expected), true, PasteOptions::default()).map(|_| ())
-    }
     /// Dictation paste with the chord, selection and verification the delivery plan asks for.
     pub fn deliver_text(target: Target, expected: &str, options: PasteOptions) -> Result<Delivered, String> {
         restore_and_paste_checked(target, Some(expected), true, options)

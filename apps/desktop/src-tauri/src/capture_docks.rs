@@ -21,7 +21,6 @@ impl Default for Dock {
 #[serde(default)]
 pub struct Docks { pub tools: Dock, pub hud: Dock }
 impl Docks {
-    pub fn get(&self, tools: bool) -> &Dock { if tools { &self.tools } else { &self.hud } }
     pub fn get_mut(&mut self, tools: bool) -> &mut Dock { if tools { &mut self.tools } else { &mut self.hud } }
     pub fn sanitize(&mut self) {
         for dock in [&mut self.tools, &mut self.hud] {

@@ -37,11 +37,6 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
   font: 600 11px/1.3 'Instrument Sans Variable', 'Segoe UI', sans-serif;
   color: rgba(245, 245, 247, 0.92);
 }
-.screen-selection-hint {
-  font-style: normal;
-  font-size: 12px;
-  color: rgba(235, 235, 245, 0.62);
-}
 .screen-selection-badge {
   position: absolute;
   pointer-events: none;
@@ -81,11 +76,6 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 .capture-frame { position:absolute; border:2px solid #fff; box-sizing:border-box; pointer-events:none; background:transparent; }
 .screen-image-frame { inset:0; z-index:3; }
 @media print { .capture-frame { display:none; } }
-.screen-folder-indicator { position: absolute; pointer-events: none; }
-.screen-folder-caption { position: absolute; left: 24px; bottom: 27px; z-index: 8; pointer-events: none; }
-.screen-folder-caption span { display: flex; align-items: center; gap: 5px; font-size: 11px; }
-.screen-folder-caption i { width: 6px; height: 6px; border-radius: 50%; background: #ff5f62; }
-.screen-folder-caption output { display: block; margin-top: 5px; font-size: 25px; font-variant-numeric: tabular-nums; }
 /* Selection help styles defined at top of file. */
 /* The frozen desktop below already dims around the image capture; a second dim here would flash. */
 .screen-ink { position:fixed; inset:0; z-index:2; background:transparent; touch-action:none; user-select:none; cursor:crosshair; }
@@ -99,32 +89,9 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 .screen-text-fonts button:hover { background:rgba(255,255,255,0.12); color:#fff; }
 .screen-text-fonts button[aria-pressed="true"] { background:rgba(255,255,255,0.22); color:#fff; }
 .screen-text-entry { width:min(320px,100%); min-width:120px; padding:4px 8px; border:1.5px solid #0a84ff; outline:none; border-radius:8px; background:rgba(16,16,22,0.72); backdrop-filter:blur(16px); font-weight:600; font-family:'Segoe UI',sans-serif; box-sizing:border-box; box-shadow:0 6px 20px rgba(0,0,0,0.35); }
-/* The fixed capture controls share the recorder's rounded glass buttons. */
-.capture-toolbar,.capture-hud-controls,.capture-image-actions { color:#eeede9; border:1px solid #ffffff30; background:linear-gradient(145deg,#252525f5,#121212f5); border-radius:18px; box-shadow:inset 0 1px #ffffff1c,0 3px 10px #0003; box-sizing:border-box; font-family:'Instrument Sans Variable','Segoe UI',sans-serif; }
-.capture-toolbar { display:flex; flex-direction:column; align-items:center; gap:5px; width:calc(100% - 8px); max-height:calc(100% - 8px); margin:4px; padding:6px; user-select:none; overflow-y:auto; scrollbar-width:thin; scrollbar-color:#777 transparent; }
-.capture-toolbar button,.capture-hud-controls button,.capture-image-actions button { display:grid; place-items:center; flex-shrink:0; width:36px; height:34px; padding:0; border:1px solid transparent; border-radius:11px; color:inherit; background:transparent; cursor:pointer; transition:background-color 120ms ease,border-color 120ms ease; }
-.capture-toolbar button:hover,.capture-hud-controls button:hover,.capture-image-actions button:hover { background:#ffffff18; border-color:#ffffff25; }
-.capture-toolbar button[aria-pressed="true"] { color:#fff; background:#ffffff24; border-color:#ffffff50; box-shadow:inset 0 1px #ffffff18; }
-.capture-toolbar button:disabled,.capture-hud-controls button:disabled,.capture-image-actions button:disabled { opacity:.32; cursor:default; }
-.capture-toolbar button:focus-visible,.capture-toolbar input:focus-visible,.capture-hud-controls button:focus-visible,.capture-image-actions button:focus-visible { outline:2px solid #fff; outline-offset:1px; }
-.capture-tool-header { display:flex; justify-content:center; padding-bottom:4px; border-bottom:1px solid #ffffff16; width:100%; }
-.capture-tool-list { display:flex; flex-direction:column; gap:2px; align-items:center; }
-.capture-colors,.capture-widths { display:grid; grid-template-columns:repeat(2,22px); justify-content:center; gap:5px; padding:7px 0; border-top:1px solid #ffffff16; width:100%; }
-.capture-toolbar .capture-swatch { width:18px; height:18px; margin:2px; border-radius:50%; border:1px solid #ffffff50; }
-.capture-toolbar .capture-swatch[aria-pressed="true"] { outline:1px solid #fff; outline-offset:2px; }
-.capture-colors input[type="color"] { width:22px; height:22px; padding:0; background:transparent; border:0; cursor:pointer; }
-.capture-widths { padding:4px 0; gap:3px; grid-template-columns:repeat(2,25px); }
-.capture-widths button { width:25px; height:24px; border-radius:7px; }
-.capture-widths span { display:block; border-radius:50%; background:currentColor; }
-.capture-history-actions { display:flex; gap:2px; padding-top:4px; border-top:1px solid #ffffff16; }
-.capture-history-actions button { width:26px; height:30px; border-radius:8px; }
 .capture-error { position:absolute; inset:4px; z-index:4; padding:38px 8px 10px; border:1px solid #f88; border-radius:12px; background:#302126; color:#ffccd2; font-size:12px; overflow:auto; overflow-wrap:anywhere; }
 .capture-error button { position:absolute; right:6px; top:6px; background:none; border:0; color:inherit; cursor:pointer; font-size:20px; }
-.capture-image-actions { position:fixed; inset:4px; display:flex; justify-content:center; align-items:center; gap:5px; padding:6px; }
-.capture-image-actions .capture-copy { display:flex; justify-content:center; width:auto; padding:0 12px; gap:7px; color:#171712; background:linear-gradient(#f4f1e9,#d6d4cb); border-color:#ffffff70; font-size:12px; font-weight:600; }
-.capture-image-actions .capture-copy:hover { background:#fff; }
-@media print { html,body,#root,.screen-ink { position:static; width:100%; height:auto; overflow:visible; } .screen-ink canvas { width:100%; height:auto; } .screen-text-entry,.capture-toolbar { display:none; } }
-@media(prefers-reduced-motion:reduce) { .capture-toolbar button,.capture-hud-controls button,.capture-image-actions button { transition:none; } }
+@media print { html,body,#root,.screen-ink { position:static; width:100%; height:auto; overflow:visible; } .screen-ink canvas { width:100%; height:auto; } .screen-text-entry{ display:none; } }
 .capture-shortcuts { margin-top:22px; color:#92929c; font-size:11px; line-height:1.9; }
 .capture-shortcuts kbd { padding:2px 5px; color:#d1c3eb; border:1px solid #ffffff12; border-radius:4px; font:inherit; }
 .capture-recent { margin-top:26px; border-top:1px solid #ffffff12; padding-top:18px; }
@@ -161,15 +128,6 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 @media(max-width:720px) { .audio-mode-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 
 
-.capture-hud { position:fixed; inset:0; user-select:none; color:#f2eff7; }
-.capture-hud-folder { position:absolute; }
-.capture-hud-controls { position:absolute; top:4px; left:8px; right:8px; display:flex; align-items:center; justify-content:center; gap:7px; height:48px; padding:0 10px; }
-.capture-hud[data-above="true"] .capture-hud-controls { top:auto; bottom:4px; }
-.capture-hud-controls button { width:36px; height:36px; border-color:#ffffff26; background:#ffffff06; box-shadow:inset 0 1px #ffffff18,0 2px 6px #0002; border-radius:12px; }
-.capture-hud-time { display:flex; align-items:center; gap:7px; flex:1; font-size:13px; font-variant-numeric:tabular-nums; }
-.capture-hud-time i { width:6px; height:6px; border-radius:50%; background:#ff5f62; }
-.capture-hud[data-paused="true"] .capture-hud-time i { background:#ffca3a; }
-.capture-hud-error { position:absolute; top:54px; right:8px; left:8px; padding:8px; background:#302126; border:1px solid #9b5656; border-radius:8px; color:#ffd0d0; font-size:12px; }
 .editable-capture-frame { pointer-events:none; outline:none; }
 /* While choosing and adjusting the area there is no line: the round handles (in the frame colour)
    and, for images, the dimmed outside mark it. The video recording indicator keeps its line. */
@@ -205,10 +163,6 @@ html[data-screen-select="true"], html[data-screen-select="true"] body, html[data
 .screen-indicator[data-touch-right="true"] .capture-frame-handle-ne,
 .screen-indicator[data-touch-right="true"] .capture-frame-handle-se { left:calc(100% - 8px); }
 .capture-frame-error { position:absolute; padding:5px 9px; border-radius:6px; background:#18181b; color:#fff; font-size:12px; }
-.capture-hud-esc { display:inline-flex; align-items:center; gap:6px; padding:0 10px; height:28px; border-radius:8px; background:#ff5f6226; color:#ffd9d9; font-size:12px; font-weight:600; white-space:nowrap; animation:capture-hud-esc-in .18s ease-out; }
-.capture-hud-esc kbd { padding:1px 6px; border-radius:5px; background:#ffffff1f; font:inherit; font-size:11px; }
-@keyframes capture-hud-esc-in { from { opacity:0; transform:translateX(-4px); } }
-@media(prefers-reduced-motion:reduce){ .capture-hud-esc { animation:none; } }
 /* Monitor picker: Carbon Matte cards shaped to each monitor's real orientation (landscape / portrait) */
 .monitor-picker {
   pointer-events: none;

@@ -8,13 +8,16 @@ completan solos. Guardá los cambios; cada función necesita un atajo distinto.
 Mientras editás el atajo se suspende su activación para que no empiece a grabar.
 Los atajos existentes se conservan. En instalaciones nuevas: **Control+Shift+F9**, sin audio.
 
-1. Pulsá el atajo o «Seleccionar área y grabar».
-2. Arrastrá un rectángulo en una pantalla. Al soltar comienza la grabación.
-3. Pulsá otra vez el mismo atajo o **Escape**.
+1. Pulsá el atajo, «Seleccionar área y grabar» o «Grabar pantalla» en la bandeja.
+   Si tenés varios monitores, el selector de pantalla te deja elegir uno.
+2. Arrastrá un rectángulo en una pantalla. Al soltar hay una cuenta regresiva corta
+   (3, 2, 1) y comienza la grabación.
+3. Terminá con el botón de detener, el mismo atajo o **Escape dos veces**.
 4. Esperá a que termine de preparar el video y pegalo con **Ctrl+V**.
 
-Escape cancela la selección o el editor de imagen; durante el video lo termina
-y copia, incluso si estás usando otra ventana. No hay botones para detener.
+Escape cancela la selección o el editor de imagen. Durante el video, un solo Escape
+nunca lo termina: muestra «Apretá Esc otra vez para terminar la grabación» y hay que
+apretarlo de nuevo dentro de dos segundos. Funciona aunque estés usando otra ventana.
 Cada selección pertenece a un monitor; reconoce
 su escala de Windows y monitores colocados a la izquierda del principal.
 El área no sigue automáticamente a una ventana. Podés moverla arrastrando el
@@ -47,7 +50,9 @@ Escape también termina un video pausado. Cancelar descarta únicamente esa sesi
 sin copiarla ni agregarla al historial. El botón del puntero o **V** permite usar
 el mouse normalmente después de dibujar; contraer las herramientas también lo hace.
 
-Formato: MP4, H.264 CRF 18, 30 FPS, resolución del recorte (se agrega como máximo un
+Formato: MP4, H.264, 30 FPS. Se usa el codificador por hardware de la placa de video
+cuando está disponible (NVENC, AMF o Quick Sync); si no, o si la placa no tiene una
+sesión libre, se usa libx264 con CRF 18. Resolución del recorte (se agrega como máximo un
 píxel de borde para dimensiones pares). Audio opcional AAC 192 kbps, 48 kHz estéreo. El audio
 de computadora usa el dispositivo de reproducción predeterminado de Windows;
 el micrófono usa el dispositivo de entrada predeterminado. Cambiar de dispositivo
@@ -57,15 +62,26 @@ Windows copia el MP4 como archivo (CF_HDROP). La aplicación de destino debe
 admitir pegar archivos: que acepte imágenes o texto no garantiza que acepte
 videos. No se simula Ctrl+V ni se envía el video a un servicio automáticamente.
 
-Los archivos temporales quedan en la carpeta de caché de Whispera,
+Los archivos temporales quedan en la carpeta de caché de la app,
 `screen-recordings/<sesión>/`. No se borran al salir: Windows necesita el
 archivo mientras está en el portapapeles. «Ver archivo temporal» permite
 encontrarlo y conservarlo o borrarlo manualmente. Si falla la captura o la
 codificación, se conservan el video original, el audio y los registros para
-recuperación. No hay subida a la nube ni una clave API necesaria para el video.
+recuperación. El video no se sube a ningún lado y no necesita una clave API; solo la voz del
+micrófono se transcribe si activaste esa opción (ver abajo).
 
 Por ahora, dictado y grabación de pantalla no funcionan simultáneamente: el
-dictado puede silenciar el audio del sistema. No se modifica el dictado existente.
+dictado puede silenciar el audio del sistema.
+
+### Voz del video
+
+Con **Portapapeles → Transcribir el micrófono** activado, los videos grabados con
+Micrófono o Ambos se transcriben al terminar con el motor y el modelo activos de
+Transcripción (local, nube o suscripción). Solo se usa el audio del micrófono, nunca
+el de la PC. Con motores que no devuelven tiempos por palabra (modelos locales, Codex
+y Claude), los tiempos se estiman y se marcan como aproximados. La transcripción se ve
+en la vista previa del portapapeles junto al reproductor; los videos sin transcripción
+tienen el botón **Transcribir**.
 
 ## Capturas y herramientas
 
@@ -92,13 +108,15 @@ de transcripciones permite guardar las correcciones, además de copiar el texto.
 `npm ci` instala también el binario Windows de FFmpeg a través de ffmpeg-static.
 La configuración de Tauri empaqueta el ejecutable, su licencia y los detalles
 de compilación. No depende de un FFmpeg instalado globalmente. Requiere Windows,
-Node 22+, Rust MSVC, Visual Studio C++ Build Tools y Windows SDK.
+Node 22+, Rust MSVC, Visual Studio C++ Build Tools, Windows SDK, CMake y el Vulkan SDK
+(este último para el motor local de dictado).
 
-Verificaciones: `npm run build`, `cargo test --locked` en `src-tauri`, y
-`node scripts/check-source.mjs` desde la raíz. Antes de publicar, probar selección
+Verificaciones: `npm run build`, `cargo test --locked` en `src-tauri`,
+`node scripts/check-source.mjs` desde la raíz y `node verify-screen.mjs` (y el resto
+de `npm test`) en `apps/desktop`. Antes de publicar, probar selección
 en monitores con distintas escalas, las cuatro opciones de audio, cancelación,
 detención desde el mismo atajo, exclusión del indicador y pegado de MP4.
 
 Para abrir directamente la configuración de una compilación local:
 `whispera-desktop.exe --settings`. Cerrá la versión anterior desde su bandeja
-antes de abrir otra compilación: Whispera permite una sola instancia.
+antes de abrir otra compilación: la app permite una sola instancia.

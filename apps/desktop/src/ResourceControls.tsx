@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, LoaderCircle, Save } from 'lucide-react';
 import { Button } from '../vendor/components/ui/button';
 import './resource-motion.css';
@@ -34,8 +34,3 @@ export function SaveButton({ busy, onSave }: { busy: boolean; onSave: () => Prom
   </Button>;
 }
 
-export function SectionReveal({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  useEffect(() => { const frame = requestAnimationFrame(() => setOpen(true)); return () => cancelAnimationFrame(frame); }, []);
-  return <div className="settings-section t-panel-slide" data-open={open}>{children}</div>;
-}

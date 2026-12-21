@@ -4,7 +4,6 @@ export type Hsva = { h: number; s: number; v: number; a: number };
 /** Channels 0-255, alpha 0-1. */
 export type Rgba = { r: number; g: number; b: number; a: number };
 
-const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const round = (n: number, places = 0) => {
   const f = 10 ** places;
   return Math.round(n * f) / f;
