@@ -24,10 +24,10 @@ try {
   await page.getByRole('heading',{name:'Prepará tu primer dictado'}).waitFor();
   await page.getByRole('button',{name:'Continuar',exact:true}).click();
   await page.getByRole('button',{name:'Ir a la bandeja'}).click();
-  await page.getByRole('button',{name:'Atajos',exact:true}).waitFor();
+  await page.getByRole('navigation',{name:'Navegación principal'}).getByRole('button',{name:'Atajos',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Guía inicial / Setup'}).count(),0);
   await page.reload();
-  await page.getByRole('button',{name:'Atajos',exact:true}).waitFor();
+  await page.getByRole('navigation',{name:'Navegación principal'}).getByRole('button',{name:'Atajos',exact:true}).waitFor();
   assert.equal(await page.locator('.setup-shell').count(),0);
   assert.deepEqual(errors,[]);
   console.log('PASS: five illustrated Groq steps inside setup, native console link, completion persisted and setup entry removed after completion (mocked IPC).');

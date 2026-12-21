@@ -39,6 +39,7 @@ function installPlatformFixture(platform) {
     if (command === 'video_trim_context') return {path: mac ? '/tmp/fixture/clip.mp4' : 'C:\\fixture\\clip.mp4', name: 'clip.mp4', duration: 60, hasAudio: false};
     if (command === 'video_trim_save') return {path: 'fixture-trim.mp4', transcript: false, warning: ''};
     if (command === 'read_history') return [];
+    if (command === 'stt_profile_statuses') return [{id: 'groq', hasKey: true}];
     const result = await invoke(command, args, options);
     if (command === 'snapshot') return {...result, keyConfigured: true, settings: {
       model: 'whisper-large-v3-turbo', pattern: 'wave', placement: 'right', autoCopy: true,
@@ -73,6 +74,13 @@ try {
     await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await page.addInitScript({content: `(${installNativeMock.toString()})(${JSON.stringify(options)}); (${installPlatformFixture.toString()})(${JSON.stringify(platform)});`});
     return page;
+  }
+  // Settings sections live in the side rail; the rest are reached through "Todas las secciones".
+  async function openSection(page, name) {
+    const rail = page.locator('.q-rail').getByRole('button', {name, exact: true});
+    if (await rail.count()) return rail.click();
+    await page.locator('.q-rail').getByRole('button', {name: 'Todas las secciones', exact: true}).click();
+    await page.locator('.q-tools').getByRole('button', {name, exact: true}).click();
   }
   const calls = (page, command) => page.evaluate(command => window.calls.filter(call => call.command === command), command);
   async function noEffects(page) {
@@ -181,24 +189,28 @@ try {
 
     const settings = await pageFor(platform);
     await settings.goto(base);
+    await openSection(settings, 'Transcripci\u00f3n');
     await settings.getByText(`Almacenada en ${mac ? 'Keychain de macOS' : 'Windows'}`, {exact: true}).waitFor();
     await settings.locator('#key').fill('gsk_fixture_only');
     await settings.locator('#key').blur();
     await settings.getByText(`Clave guardada autom\u00e1ticamente en ${mac ? 'Keychain de macOS' : 'Windows'}`, {exact: true}).waitFor();
     assert.equal((await calls(settings, 'save_api_key')).length, 1);
-    await settings.getByRole('button', {name: 'Aplicaci\u00f3n', exact: true}).click();
+    await openSection(settings, 'Aplicaci\u00f3n');
     if (mac) await permissionScreenshots(settings, 'settings');
     else {
       assert.equal(await settings.getByRole('region', {name: /macOS/}).count(), 0);
       assert.deepEqual(await calls(settings, 'platform_permissions'), []);
     }
-    await settings.getByRole('button', {name: 'Apariencia', exact: true}).click();
-    await settings.getByLabel('Otros indicadores').getByText(mac ? /^Icono de barra de men\u00fas/ : /^Icono de bandeja/).waitFor();
+    // The tray icon samples left Appearance in the redesign; the tray wording now lives in Application.
+    await settings.getByText(mac ? 'Se abre en la barra de men\u00fas, listo para usar tus atajos.' : 'Se abre oculto en la bandeja, listo para usar tus atajos.', {exact: true}).waitFor();
+    await openSection(settings, 'Apariencia');
+    await settings.locator('.desktop-main h1', {hasText: 'Apariencia'}).waitFor();
+    if (mac) assert.doesNotMatch(await settings.locator('.desktop-main').innerText(), /Windows|bandeja|tray/);
     await settings.evaluate(() => {window.videoStatus.path = 'fixture.mp4'; window.videoStatus.copied = true;});
-    await settings.getByRole('button', {name: 'Capturas y video', exact: true}).click();
+    await openSection(settings, 'Capturas y video');
     await settings.getByText(`Micr\u00f3fono de ${mac ? 'macOS' : 'Windows'}`, {exact: true}).waitFor();
     await settings.getByText(`Video copiado. Pegalo con ${key}+V.`, {exact: true}).waitFor();
-    assert.match(await settings.locator('.capture-shortcuts').innerText(), new RegExp(`${key}\\+Z.*${key}\\+Shift\\+Z`));
+    // The compact capture panel no longer lists editor shortcuts; Cmd/Ctrl+Z and +Shift+Z are exercised on the ink canvas below.
     assert.equal(await settings.locator('#windows-capture-shortcuts').count(), mac ? 0 : 1);
     assert.equal((await calls(settings, 'windows_capture_shortcuts')).length, mac ? 0 : 1);
     if (mac) assert.doesNotMatch(await settings.locator('.screen-recorder-panel').innerText(), /Windows|Impr Pant|Ctrl\+/);
@@ -206,7 +218,7 @@ try {
       await settings.setViewportSize({width, height: 720});
       await fits(settings, '.desktop-main');
     }
-    await settings.getByRole('button', {name: 'Historial', exact: true}).click();
+    await openSection(settings, 'Historial');
     await settings.getByRole('button', {name: 'Capturas y videos', exact: true}).click();
     await settings.getByRole('button', {name: 'Copiar', exact: true}).click();
     await settings.getByText(`Copiado. Pegalo con ${key}+V.`, {exact: true}).waitFor();
@@ -269,7 +281,7 @@ try {
     await ink.goto(`${base}/overlay.html?view=screen-tools`);
     await ink.getByRole('button', {name: 'Copiar', exact: true}).waitFor();
     assert.equal(await ink.getByRole('button', {name: 'Copiar', exact: true}).getAttribute('title'), `Copiar (${key}+C)`);
-    assert.equal(await ink.getByLabel('Deshacer').getAttribute('title'), `Deshacer (${key}+Z)`);
+    assert.equal(await ink.getByLabel('Deshacer').getAttribute('title'), `Deshacer \u00b7 ${key}+Z (funciona siempre que haya dibujos)`);
     await fits(ink, '.arch-dock-bottom');
     await ink.close();
 

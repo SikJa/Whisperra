@@ -43,12 +43,12 @@ try{
  await page.waitForFunction(()=>window.webgl.lost===window.webgl.created,null,{timeout:5000}).catch(()=>{});
  const counts=await page.evaluate(()=>window.webgl);
  assert.equal(counts.lost,counts.created,`every WebGL context is released after leaving the 3D folder (${JSON.stringify(counts)})`);
- // Colour: chosen in Appearance, stored per model, other models untouched, restorable.
+ // Appearance keeps a saved 3D folder: size and other models' colours change without touching its model or its own colour.
  const settings=await browser.newPage({viewport:{width:1100,height:800}});
  await settings.addInitScript(installNativeMock,{});
  await settings.addInitScript(()=>{
   const invoke=window.__TAURI_INTERNALS__.invoke;
-  window.savedSettings={model:'whisper-large-v3-turbo',language:'es',hotkey:'Alt+Z',color:'#9024DC',pattern:'wave',placement:'right',autoCopy:true,autoPaste:true,soundTheme:'cristal',sounds:true,recorderScale:.85,trimSilence:true,watchdog:true,incrementalTranscription:true,dictationArtwork:'original',metallicColor:'#ffffff',metallicOriginal:true};
+  window.savedSettings={model:'whisper-large-v3-turbo',language:'es',hotkey:'Alt+Z',color:'#9024DC',pattern:'wave',placement:'right',autoCopy:true,autoPaste:true,soundTheme:'cristal',sounds:true,recorderScale:.85,trimSilence:true,watchdog:true,incrementalTranscription:true,dictationArtwork:'realistic',artworkColors:{realistic:'#50B1FD'},metallicColor:'#ffffff',metallicOriginal:true};
   window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
    if(command==='read_settings')return {...window.savedSettings};
    if(command==='snapshot')return {...await invoke(command,args),settings:{...window.savedSettings}};
@@ -57,20 +57,28 @@ try{
   };
  });
  await settings.goto((process.env.WHISPERA_TEST_URL||`http://127.0.0.1:${server.httpServer.address().port}`)+'/',{timeout:90000});
- await settings.getByRole('button',{name:'Apariencia',exact:true}).click();
- await settings.getByRole('button',{name:'Modelo anterior',exact:true}).click();
- await settings.waitForFunction(()=>window.savedSettings?.dictationArtwork==='realistic');
- await settings.locator('.appearance-preview .realistic-folder canvas').waitFor();
- assert.equal(await settings.getByRole('button',{name:'Restaurar obsidiana y oro'}).count(),0,'nothing to restore on the original look');
- const before=await settings.evaluate(()=>({color:window.savedSettings.color,metallic:window.savedSettings.metallicColor}));
- await settings.getByRole('button',{name:'Elegir color',exact:true}).click();
- await settings.getByRole('button',{name:'Azul',exact:true}).click();
- await settings.getByRole('button',{name:'Cerrar paleta'}).click();
- await settings.waitForFunction(()=>window.savedSettings?.artworkColors?.realistic==='#50B1FD');
- assert.deepEqual(await settings.evaluate(()=>({color:window.savedSettings.color,metallic:window.savedSettings.metallicColor})),before,'other folder colours are untouched');
- assert.equal(await settings.locator('.color-values code').textContent(),'#50B1FD');
- await settings.getByRole('button',{name:'Restaurar obsidiana y oro'}).click();
- await settings.waitForFunction(()=>!window.savedSettings.artworkColors?.realistic);
+ await settings.locator('.q-rail').getByRole('button',{name:'Apariencia',exact:true}).click();
+ await settings.locator('.desktop-main h1',{hasText:'Apariencia'}).waitFor();
+ // Live preview of the indicator is on the page (it is a lightweight SVG stand-in; the 3D folder itself only renders in the recorder).
+ await settings.locator('.q-folder-live .lp-stage').waitFor();
+ // Size: the slider lives in its own row and saves the scale without switching models.
+ const scaleRow=settings.locator('.form-row',{has:settings.locator('#recorder-scale')});
+ assert.match(await scaleRow.innerText(),/^Tamaño/);
+ await settings.locator('#recorder-scale').fill('1');
+ await settings.waitForFunction(()=>window.savedSettings?.recorderScale===1);
+ assert.equal(await scaleRow.getByText('100%').count(),1);
+ assert.equal(await settings.locator('.lp-rig').evaluate(e=>getComputedStyle(e).getPropertyValue('--lp-scale').trim()),'1','preview follows the new size');
+ assert.equal(await settings.evaluate(()=>window.savedSettings.dictationArtwork),'realistic','changing size keeps the 3D folder');
+ // Colour is stored per model: editing the model shown in Appearance leaves the 3D folder colour untouched.
+ const before=await settings.evaluate(()=>window.savedSettings.artworkColors?.realistic);
+ await settings.locator('#folder-color').click();
+ const hex=settings.getByRole('dialog',{name:'Color de la carpeta'}).getByLabel('Código HEX');
+ await hex.fill('#1D2B64');
+ await hex.press('Enter');
+ await settings.waitForFunction(()=>window.savedSettings?.color?.toUpperCase()==='#1D2B64');
+ await settings.keyboard.press('Escape');
+ assert.equal(await settings.locator('.lp-rig').evaluate(e=>getComputedStyle(e).getPropertyValue('--lp-fill').trim().toUpperCase()),'#1D2B64','preview follows the new colour');
+ assert.equal(await settings.evaluate(()=>window.savedSettings.artworkColors?.realistic),before,'the 3D folder colour is untouched');
  // Derived trims always read against the body, and an empty colour is the design's own look.
  const palettes=await settings.evaluate(async()=>{const {folderPalette,DESIGN_PALETTE}=await import('/src/folder-palette.ts');
   const light=hex=>{const n=parseInt(hex.slice(1),16);return (Math.max(n>>16&255,n>>8&255,n&255)+Math.min(n>>16&255,n>>8&255,n&255))/510;};

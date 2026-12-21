@@ -32,7 +32,7 @@ try{
  await page.locator('.q-rail').getByRole('button',{name:'Apariencia',exact:true}).click();
  await page.getByRole('button',{name:'Modelo siguiente',exact:true}).click();
  await page.waitForFunction(()=>window.savedSettings.dictationArtwork==='metallic');
- assert.equal(await page.locator('.q-folder-stage img').getAttribute('src'),'/indicators/folder.png');
+ assert.equal(await page.locator('.q-folder-live-stage .indicator-artwork img').getAttribute('src'),'/indicators/folder.png');
  assert.equal(await page.locator('#pattern').count(),0,'the paper movement only exists for the original folder');
  await page.locator('.q-rail').getByRole('button',{name:'Apariencia',exact:true}).click();
  assert.equal(await page.getByRole('button',{name:'Personalizado',exact:true}).count(),0,'appearance and colors share one page');
@@ -44,9 +44,11 @@ try{
  };
  await changeColor('#50b1fd');
  assert.equal(await page.evaluate(()=>window.savedSettings.metallicOriginal),false);
- const blue=PNG.sync.read(await page.locator('.q-folder-stage').screenshot());
+ // Apariencia shows the live preview; freeze its paper animation so only the tint differs.
+ await page.emulateMedia({reducedMotion:'reduce'});
+ const blue=PNG.sync.read(await page.locator('.q-folder-live-stage .indicator-artwork img').screenshot());
  await changeColor('#ffffff');
- const white=PNG.sync.read(await page.locator('.q-folder-stage').screenshot());
+ const white=PNG.sync.read(await page.locator('.q-folder-live-stage .indicator-artwork img').screenshot());
  assert.notDeepEqual(white.data,blue.data,'the tint changes the actual thumbnail');
  await page.getByRole('button',{name:'Modelo anterior'}).click();
  await page.waitForFunction(()=>window.savedSettings.dictationArtwork==='original');
@@ -61,7 +63,7 @@ try{
  await page.getByRole('button',{name:'Reintentar',exact:true}).click();
  await page.waitForFunction(()=>window.savedSettings.placement==='left');
  await page.reload();await page.locator('.q-rail').getByRole('button',{name:'Apariencia',exact:true}).click();
- assert.match(await page.locator('.q-folder-detail strong').textContent(),/Carpeta metálica/);
+ assert.match(await page.locator('.q-folder-live-bar strong').textContent(),/Carpeta metálica/);
  assert.equal(await page.locator('#placement').getAttribute('data-value'),'left');
  await page.screenshot({path:'../../.local/appearance-0.2.19.png'});
  console.log('PASS: automatic saving, edits during an in-flight write, visible failure/retry, persistence after reopen and selected artwork. Native IPC mocked.');

@@ -26,18 +26,12 @@ try {
   await page.waitForFunction(()=>window.videoPreferences.image_auto_copy);
   await page.getByRole('button',{name:'Capturas y video',exact:true}).click();
   assert.deepEqual(await page.evaluate(() => window.videoPreferences), { audio: 'both', hotkey: 'Control+Shift+F9', image_hotkey:'Control+Shift+F10', frame_color:'#ffffff', image_auto_copy:true });
-  await page.getByRole('button', { name: 'Seleccionar área y grabar' }).click();
-  assert.ok(await page.evaluate(() => window.calls.some(c => c.command === 'screen_select')));
-  await page.evaluate(()=>{window.videoStatus={...window.videoStatus,phase:'recording'};});
-  const imageButton=page.getByRole('button',{name:'Capturar imagen',exact:true});
-  await page.waitForFunction(()=>document.querySelector('.screen-record-actions button:first-child')?.disabled===true);
-  await page.waitForFunction(()=>document.querySelector('.screen-record-actions button:nth-child(2)')?.disabled===false);
-  await imageButton.click();
-  assert.ok(await page.evaluate(()=>window.calls.some(c=>c.command==='screen_select_image')));
-  assert.equal(await page.evaluate(()=>window.videoStatus.phase),'recording','screenshot action leaves video recording');
-  await page.evaluate(()=>{window.videoStatus={...window.videoStatus,phase:'paused'};});
-  await imageButton.click();
-  assert.equal(await page.evaluate(()=>window.videoStatus.phase),'paused');
+  // Settings shows the compact capture view: recording and image capture start from the native shortcuts/tray, not from buttons here.
+  await page.locator('.screen-recorder-panel #screen-frame-color').waitFor();
+  assert.equal(await page.locator('.screen-recorder-panel .screen-record-actions').count(),0,'compact settings view has no capture action buttons');
+  assert.equal(await page.getByRole('button',{name:'Seleccionar área y grabar'}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Capturar imagen',exact:true}).count(),0);
+  assert.equal(await page.locator('#image-auto-copy').count(),0,'the copy option lives in Transcripción > Comportamiento');
   await page.goto((process.env.WHISPERA_TEST_URL || 'http://127.0.0.1:5190') + '/?view=screen-select');
   await page.locator('.screen-selection').waitFor();
   await page.mouse.move(600, 450); await page.mouse.down(); await page.mouse.move(200, 200); await page.mouse.up();

@@ -11,6 +11,17 @@ function Mark({brand}:{brand?:string}){
   return <img alt="" width={18} height={18} src={'/model-icons/'+brand+'.svg'}/>
 }
 
+// Consecutive options that share a group are wrapped in role="group" so the listbox keeps its headings accessible.
+function sections(options:Choice[]){
+  const out:{group?:string;items:Choice[]}[]=[]
+  for(const o of options){
+    const last=out[out.length-1]
+    if(last&&last.group===o.group)last.items.push(o)
+    else out.push({group:o.group,items:[o]})
+  }
+  return out
+}
+
 export default function ChoiceMenu({id,label,value,options,onChange,placeholder,disabled,onFocus}:{id:string;label:string;value:string|null;placeholder?:string;disabled?:boolean;onFocus?:()=>void;options:Choice[];onChange:(v:string)=>void}){
   const anchor=useRef<HTMLButtonElement>(null)
   const menu=useRef<HTMLDivElement>(null)
@@ -65,8 +76,11 @@ export default function ChoiceMenu({id,label,value,options,onChange,placeholder,
       const index=buttons.indexOf(document.activeElement as HTMLButtonElement)
       const next=({ArrowDown:index+1,ArrowUp:index-1,Home:0,End:buttons.length-1} as Record<string,number>)[e.key]
       if(next!==undefined){e.preventDefault();buttons[(next+buttons.length)%buttons.length].focus()}
-    }}>{options.map((o,i)=><div key={o.value}>{o.group&&options[i-1]?.group!==o.group&&<div role="presentation" className="q-option-group">{o.group}</div>}<button type="button" data-option-value={o.value} role="option" tabIndex={-1} aria-selected={current.value===o.value} onClick={()=>{onChange(o.value);close()}}>
+    }}>{sections(options).map(({group,items})=>{
+      const rows=items.map(o=><div key={o.value}><button type="button" data-option-value={o.value} role="option" tabIndex={-1} aria-selected={current.value===o.value} onClick={()=>{onChange(o.value);close()}}>
       {current.value===o.value?<Check/>:<span/>}<Mark brand={o.brand}/><span className="q-option-label">{o.label}</span>
-    </button></div>)}</div>,document.body)}
+    </button></div>)
+      return group?<div key={'group-'+items[0].value} role="group" aria-label={group}><div aria-hidden="true" className="q-option-group">{group}</div>{rows}</div>:rows
+    })}</div>,document.body)}
   </>
 }

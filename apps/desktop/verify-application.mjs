@@ -42,12 +42,13 @@ try {
   await page.evaluate(()=>{window.failStartup=false;});await toggle.click();
   await page.getByRole('alert').waitFor({state:'detached'});
   assert.equal(await toggle.getAttribute('aria-checked'),'true');
-  await page.getByTitle('Inicio',{exact:true}).click();
+  await page.locator('.q-rail').getByRole('button',{name:'Inicio',exact:true}).click();
   const recorder=page.getByRole('button',{name:'Abrir grabadora'});
   await recorder.click();await page.waitForFunction(()=>window.recorderVisible===true);
   await recorder.click();await page.waitForFunction(()=>window.recorderVisible===false);
   const tools=page.getByRole('button',{name:'Todas las secciones'});
-  const dictionary=page.getByRole('button',{name:'Diccionario personal',exact:true});
+  // Home has its own dictionary shortcut; this checks the entry inside the all-sections grid.
+  const dictionary=page.locator('.q-tools').getByRole('button',{name:'Diccionario personal',exact:true});
   assert.equal(await dictionary.isVisible(),false);
   await tools.click();
   assert.equal(await page.getByRole('button',{name:'Aplicación',exact:true}).isVisible(),true);

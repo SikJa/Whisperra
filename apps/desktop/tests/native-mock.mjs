@@ -33,6 +33,7 @@ export function installNativeMock({kind='video',width=640,height=480,scale=1,set
       if(command==='plugin:event|unlisten')return;
       if(command==='replay_preferences')return{enabled:false,seconds:60,audio:'none',folder:'',hotkey:''};
       if(command==='replay_status')return{phase:'off',availableSeconds:0,encoder:'',error:''};
+      if(command==='stt_key_slots')return [];
       if(command==='updater_status')return window.updateStatus;
       if(command==='updater_check'){
         if(window.failUpdateCheck)throw Error('No se pudo consultar la actualización');

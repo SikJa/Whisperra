@@ -6,8 +6,11 @@ const server=process.env.WHISPERA_TEST_URL?null:await createServer({server:{host
 const browser=await launchSilentBrowser();
 try{
  const page=await browser.newPage();await page.addInitScript(installNativeMock,{});
- await page.addInitScript(()=>{const original=window.__TAURI_INTERNALS__.invoke;let first=true;window.videoPreferences={...window.videoPreferences,audio:'both',frame_color:'#2288cc'};window.__TAURI_INTERNALS__.invoke=async(command,args)=>{if(command==='screen_preferences'&&first){first=false;return new Promise((resolve,reject)=>{window.finishCaptureLoad=()=>resolve({...window.videoPreferences});window.failCaptureLoad=()=>reject(Error('Lectura de prueba fallida'));});}return original(command,args);};});
+ await page.addInitScript(()=>{const original=window.__TAURI_INTERNALS__.invoke;window.holdCaptureLoad=false;window.videoPreferences={...window.videoPreferences,audio:'both',frame_color:'#2288cc'};window.__TAURI_INTERNALS__.invoke=async(command,args)=>{if(command==='screen_preferences'&&window.holdCaptureLoad){window.holdCaptureLoad=false;return new Promise((resolve,reject)=>{window.finishCaptureLoad=()=>resolve({...window.videoPreferences});window.failCaptureLoad=()=>reject(Error('Lectura de prueba fallida'));});}return original(command,args);};});
  await page.goto(process.env.WHISPERA_TEST_URL||`http://127.0.0.1:${server.httpServer.address().port}`,{timeout:90000});
+ // Home shortcut settings read capture preferences too; hold the load made by the Comportamiento capture panel.
+ await page.getByRole('button',{name:'Comportamiento',exact:true}).waitFor();
+ await page.evaluate(()=>{window.holdCaptureLoad=true;});
  await page.getByRole('button',{name:'Comportamiento',exact:true}).click();
  const toggle=page.getByRole('switch',{name:'Copiar al soltar la selección'});
  await page.waitForFunction(()=>!!window.finishCaptureLoad);

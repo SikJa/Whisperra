@@ -73,49 +73,59 @@ try{
   await page.goto(base+'/?view=settings');
   await page.locator('.q-rail').getByRole('button',{name:'Transcripción',exact:true}).click();await page.getByRole('heading',{name:'Transcripción',exact:true}).waitFor();
 
-  await page.locator('.q-advanced summary',{hasText:'Configurar perfiles y conexión'}).click();
   // Add OpenAI preset and verify it activates with gpt-4o-transcribe.
   await page.getByRole('button',{name:'OpenAI',exact:true}).click();
   await page.locator('#stt-model').waitFor();
   await page.waitForFunction(()=>window.readMockSettings().sttProfiles.some(p=>p.id==='openai'));
   assert.equal(await page.locator('#stt-model').inputValue(),'gpt-4o-transcribe');
-  assert.equal(await page.locator('#stt-url').inputValue(),'https://api.openai.com/v1');
-  // The engine summary follows the newly active provider, not the stale Groq snapshot.
-  const engineStatus=page.locator('.engine-summary-line .swift-status');
-  await engineStatus.getByText('Sin clave',{exact:true}).waitFor();
+  const openaiProfile=()=>page.evaluate(()=>window.readMockSettings().sttProfiles.find(p=>p.id==='openai'));
+  assert.equal((await openaiProfile()).baseUrl,'https://api.openai.com/v1');
+  // Branded presets keep their endpoint fixed: only custom endpoints expose URL and protocol.
+  assert.equal(await page.locator('#stt-url').count(),0);
+  assert.equal(await page.locator('#stt-kind').count(),0);
+  // Readiness follows the newly active provider, not the stale Groq snapshot.
+  const engineStatus=page.locator('.stt-row[data-selected="true"] .swift-status');
+  await engineStatus.getByText('Falta clave',{exact:true}).waitFor();
 
   // Save API key in keyring and run connection test.
   await page.locator('#stt-api-key').fill('sk-test-123');
   await page.getByRole('button',{name:'Guardar',exact:true}).click();
   await page.getByRole('button',{name:'Probar conexión',exact:true}).click();
   await page.getByText('Conectado con OpenAI (84 ms)',{exact:true}).waitFor();
-  await engineStatus.getByText('Listo',{exact:true}).waitFor();
+  await engineStatus.getByText('Conectado',{exact:true}).waitFor();
 
-  // Half-typed values stay local: an invalid URL shows an error, never reaches
-  // save_settings, and Escape restores the saved value.
-  const openaiProfile=()=>page.evaluate(()=>window.readMockSettings().sttProfiles.find(p=>p.id==='openai'));
+  // Custom endpoint: half-typed values stay local. An invalid URL shows an error,
+  // never reaches save_settings, and Escape restores the saved value.
+  await page.getByRole('button',{name:'Personalizado',exact:true}).click();
+  await page.locator('#stt-url').waitFor();
+  await page.waitForFunction(()=>window.readMockSettings().activeSttProfile!=='openai');
+  const customId=await page.evaluate(()=>window.readMockSettings().activeSttProfile);
+  assert.notEqual(customId,'openai');
+  const customProfile=()=>page.evaluate(id=>window.readMockSettings().sttProfiles.find(p=>p.id===id),customId);
   const url=page.locator('#stt-url');
+  assert.equal(await url.inputValue(),'https://api.example.com/v1');
   await url.fill('https://');
   await url.press('Enter');
   await page.getByRole('alert').getByText('URL inválida',{exact:true}).waitFor();
   assert.equal(await url.getAttribute('aria-invalid'),'true');
-  assert.equal((await openaiProfile()).baseUrl,'https://api.openai.com/v1');
+  assert.equal((await customProfile()).baseUrl,'https://api.example.com/v1');
   await url.press('Escape');
-  assert.equal(await url.inputValue(),'https://api.openai.com/v1');
+  assert.equal(await url.inputValue(),'https://api.example.com/v1');
   assert.equal(await page.getByRole('alert').count(),0);
 
-  // The timeout can be typed digit by digit and commits on Enter.
-  await page.getByRole('button',{name:'Opciones avanzadas',exact:true}).click();
-  const timeout=page.locator('#stt-timeout');
-  await timeout.fill('45');
-  await timeout.press('Enter');
-  await page.waitForFunction(()=>window.readMockSettings().sttProfiles.find(p=>p.id==='openai')?.timeoutSecs===45);
+  // A valid URL commits on Enter.
+  await url.fill('https://api.openai.com/v1');
+  await url.press('Enter');
+  await page.waitForFunction(id=>window.readMockSettings().sttProfiles.find(p=>p.id===id)?.baseUrl==='https://api.openai.com/v1',customId);
 
   // Switching protocol on a profile still at the default endpoint moves to the new protocol's endpoint.
+  await page.locator('#stt-model').fill('gpt-4o-transcribe');
+  await page.locator('#stt-model').press('Enter');
+  await page.waitForFunction(id=>window.readMockSettings().sttProfiles.find(p=>p.id===id)?.model==='gpt-4o-transcribe',customId);
   await chooseOption(page,page.locator('#stt-kind'),'deepgram');
   assert.equal(await url.inputValue(),'https://api.deepgram.com/v1');
   assert.equal(await page.locator('#stt-model').inputValue(),'nova-3');
-  await page.waitForFunction(()=>{const p=window.readMockSettings().sttProfiles.find(p=>p.id==='openai');return p?.kind==='deepgram'&&p.authMode==='token'&&p.baseUrl==='https://api.deepgram.com/v1';});
+  await page.waitForFunction(id=>{const p=window.readMockSettings().sttProfiles.find(p=>p.id===id);return p?.kind==='deepgram'&&p.authMode==='token'&&p.baseUrl==='https://api.deepgram.com/v1';},customId);
 
   // Add Deepgram and keyless Local HTTP presets.
   await page.getByRole('button',{name:'Deepgram',exact:true}).click();
@@ -149,5 +159,5 @@ try{
   assert.equal(tested.length,1);
   assert.equal(tested[0].id,'openai');
   assert.deepEqual(errors,[]);
-  console.log('PASS: STT provider presets (OpenAI/Deepgram/local HTTP), keyring save, live readiness, draft fields (URL/timeout), protocol defaults, connection probe, spoken formatting, auto-stop and GPU health reset work cleanly (mocked IPC).');
+  console.log('PASS: STT provider presets (OpenAI/Deepgram/local HTTP), keyring save, live readiness, draft URL field, protocol defaults, connection probe, spoken formatting, auto-stop and GPU health reset work cleanly (mocked IPC).');
 }finally{await browser.close();}

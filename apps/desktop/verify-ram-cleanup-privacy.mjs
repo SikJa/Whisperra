@@ -81,11 +81,12 @@ try{
 
   // Application: Low-RAM mode, live RAM stats, release button, two-tier retention, disk quota & clean now.
   await page.getByRole('button',{name:'Todas las secciones'}).click();await page.getByRole('button',{name:'Aplicación',exact:true}).click();
-  await page.getByText(/84 MB activos/).waitFor();
+  // The RAM row reports private memory (privateMb), not the working set.
+  await page.getByText('Whispera ocupa 112 MB de RAM',{exact:true}).waitFor();
   await page.locator('#app-low-ram').click();
   assert.equal(await page.locator('#app-low-ram').getAttribute('aria-checked'),'true');
   await page.getByRole('button',{name:'Liberar RAM inactiva',exact:true}).click();
-  await page.getByText(/52 MB activos/).waitFor();
+  await page.getByText('Whispera ocupa 64 MB de RAM',{exact:true}).waitFor();
 
   await page.getByRole('button',{name:'Almacenamiento',exact:true}).click();
   await page.getByRole('button',{name:'Limpiar espacio ahora',exact:true}).click();

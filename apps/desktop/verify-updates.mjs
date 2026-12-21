@@ -10,7 +10,7 @@ try{
   await page.getByRole('button',{name:'Buscar actualizaciones',exact:true}).click();
   await page.getByText('Ya tenés la última versión.').waitFor();
   assert.equal(await page.getByText('Whispera-K').count(),0,'the Whispera-K release feed is gone from Updates');
-  assert.equal(await page.locator('.q-rail [aria-label="Actualización disponible"]').count(),0,'no sidebar notice without a Whispera update');
+  assert.equal(await page.locator('.q-rail [aria-label^="Actualización"]').count(),0,'no sidebar notice without a Whispera update');
   await page.evaluate(()=>{window.failUpdateCheck=true;});
   await page.getByRole('button',{name:'Buscar actualizaciones',exact:true}).click();
   await page.getByRole('alert').waitFor();
@@ -44,11 +44,11 @@ try{
   assert.ok(actionsSmall.y>=progressSmall.y+progressSmall.height&&actionsSmall.y+actionsSmall.height<=host.y+host.height,'Actions fit without colliding or scrolling');
   await page.setViewportSize({width:1100,height:720});
   await page.screenshot({path:'../../.local/update-progress-download.png'});
-  assert.equal(await page.locator('.q-rail').getByRole('button',{name:'Actualización disponible'}).count(),1);
+  assert.equal(await page.locator('.q-rail').getByRole('button',{name:'Actualización 0.2.16',exact:true}).count(),1);
   await page.evaluate(()=>{window.updateStatus={...window.updateStatus,phase:'available'};window.emitNative('updater-status',window.updateStatus,'main');});
   await page.getByRole('button',{name:'Capturas y video',exact:true}).click();
-  await page.getByRole('button',{name:'Actualización disponible',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Actualización disponible',exact:true}).click();
+  await page.locator('.q-rail').getByRole('button',{name:'Actualización 0.2.16',exact:true}).waitFor();
+  await page.locator('.q-rail').getByRole('button',{name:'Actualización 0.2.16',exact:true}).click();
   await page.getByText('Disponible: 0.2.16').waitFor();
   await page.evaluate(()=>{window.updateStatus={...window.updateStatus,phase:'verifying'};window.emitNative('updater-status',window.updateStatus,'main');});
   await page.getByText('Verificando el instalador',{exact:true}).waitFor();

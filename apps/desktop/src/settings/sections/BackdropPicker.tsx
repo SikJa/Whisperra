@@ -5,6 +5,7 @@ import {native,type Settings} from '../../client'
 import {BUNDLED_WALLPAPER} from '../../app-theme-data'
 import SykaColorPicker from '../../shared/ui/SykaColorPicker'
 import defaultWallpaper from '../../assets/wallpaper-default.webp'
+import {systemName} from '../../platform'
 import './backdrop.css'
 
 type Mode='desktop'|'image'|'color'
@@ -86,7 +87,7 @@ export default function BackdropPicker({settings,patch}:{settings:Settings;patch
   return <section className="bd-picker" aria-label="Fondo de la ventana">
     <div className="bd-head">
       <div><h3>Fondo de la ventana</h3>
-        <p>{mode==='desktop'?'Transparente: Windows tiñe la ventana con los colores de tu fondo de escritorio.':mode==='image'?'Una imagen detrás de todos los paneles. Los paneles son translúcidos y toman su color.':'Un color sólido detrás de los paneles translúcidos.'}</p>
+        <p>{mode==='desktop'?`Transparente: ${systemName} tiñe la ventana con los colores de tu fondo de escritorio.`:mode==='image'?'Una imagen detrás de todos los paneles. Los paneles son translúcidos y toman su color.':'Un color sólido detrás de los paneles translúcidos.'}</p>
       </div>
       <div className="bd-modes" role="radiogroup" aria-label="Tipo de fondo">
         {modes.map(([value,label,Icon])=><button key={value} type="button" role="radio" aria-checked={mode===value} onClick={()=>choose(value)}><Icon/>{label}</button>)}
