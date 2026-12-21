@@ -1,3 +1,4 @@
+import './shelf.css'
 /**
  * Panel — the blade that grows out of the left edge.
  *
@@ -344,6 +345,14 @@ export function Panel() {
   }
   containerStyle.clipPath = clipPath
 
+  // One silhouette keeps the translucent edge continuous at fractional display scales.
+  const h = screenH * pFrac + 14
+  const w = Math.min(viewport.width - 60, 1080) + 14
+  const outline = isTop
+    ? `M0 0 C11 0 14 8 14 34 V186 Q14 210 38 210 H${w-24} Q${w} 210 ${w} 186 V34 C${w} 8 ${w+3} 0 ${w+14} 0 Z`
+    : `M0 0 C0 11 8 14 34 14 H246 Q270 14 270 38 V${h-24} Q270 ${h} 246 ${h} H34 C8 ${h} 0 ${h+3} 0 ${h+14} Z`
+  containerStyle['--shelf-outline'] = `path("${outline}")`
+
   return (
     <div className="root">
       <CopyIndicatorCurve />
@@ -400,47 +409,6 @@ export function Panel() {
             />
           )}
         </AnimatePresence>
-        {isTop && (
-          <>
-            <div className="flare-horizontal flare-top-left" style={{ opacity: isVisuallyOpen ? 1 : 0 }}>
-              <svg width="32" height="30" viewBox="0 0 32 30" fill="none" xmlns="http://www.w3.org/2000/svg" shapeRendering="geometricPrecision">
-                <path d="M 0 0 C 13.43 0 30 16.57 30 30 L 32 30 L 32 0 Z" fill="#000000" />
-              </svg>
-            </div>
-            <div className="flare-horizontal flare-top-right" style={{ opacity: isVisuallyOpen ? 1 : 0 }}>
-              <svg width="32" height="30" viewBox="0 0 32 30" fill="none" xmlns="http://www.w3.org/2000/svg" shapeRendering="geometricPrecision">
-                <path d="M 2 30 C 2 16.57 18.57 0 32 0 L 0 0 L 0 30 Z" fill="#000000" />
-              </svg>
-            </div>
-          </>
-        )}
-        {!isHorizontal && (isRight ? (
-          <>
-            <div className="flare-top flare-right" style={{ opacity: isVisuallyOpen ? 1 : 0 }}>
-              <svg width="30" height="30" viewBox="0 0 30 30" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M 30 0 L 30 30 L 0 30 A 30 30 0 0 0 30 0 Z" fill="#000000" />
-              </svg>
-            </div>
-            <div className="flare-bottom flare-right" style={{ opacity: isVisuallyOpen ? 1 : 0 }}>
-              <svg width="30" height="30" viewBox="0 0 30 30" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M 30 30 L 30 0 L 0 0 A 30 30 0 0 1 30 30 Z" fill="#000000" />
-              </svg>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="flare-top" style={{ opacity: isVisuallyOpen ? 1 : 0 }}>
-              <svg width="30" height="30" viewBox="0 0 30 30" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M 0 0 L 0 30 L 30 30 A 30 30 0 0 1 0 0 Z" fill="#000000" />
-              </svg>
-            </div>
-            <div className="flare-bottom" style={{ opacity: isVisuallyOpen ? 1 : 0 }}>
-              <svg width="30" height="30" viewBox="0 0 30 30" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M 0 30 L 0 0 L 30 0 A 30 30 0 0 0 0 30 Z" fill="#000000" />
-              </svg>
-            </div>
-          </>
-        ))}
         <div
           ref={bladeRef}
           className="blade"

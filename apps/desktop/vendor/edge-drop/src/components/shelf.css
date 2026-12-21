@@ -1,0 +1,109 @@
+@font-face{font-family:Geist;src:url('./geist.woff2') format('woff2');font-weight:100 900;font-display:swap}
+.preview-flyout{background:linear-gradient(165deg,rgba(31,31,34,.93),rgba(24,24,27,.93) 60%,rgba(18,18,20,.95))!important;box-shadow:inset 0 0 0 1px #ffffff14!important;backdrop-filter:none!important}
+.blade,.blade :is(button,input,.item-content,.item-footer,.meta-time,.text-preview),.preview-flyout,.preview-flyout button{font-family:Geist,'Segoe UI',sans-serif!important}
+.blade .header:not(.header-horizontal){justify-content:space-between!important;gap:8px}
+.blade .search,.blade .search input{border-radius:12px!important}
+.blade .item-main{background-color:#ffffff09;border-radius:14px}
+.blade .item-footer{justify-content:flex-start;min-height:22px}
+.blade .meta-time{font-size:11px;color:#b8b8bd;margin:0;white-space:nowrap}
+.blade .item-main .actions{top:auto!important;height:26px;box-sizing:border-box;align-items:center;animation:none!important;bottom:5px;right:6px;gap:1px;padding:2px 3px;background:#26262a;box-shadow:none;border-radius:9px}
+.blade .item-main .act{height:22px;width:22px;min-width:22px}
+.blade .item-main .act svg{width:13px;height:13px}
+.blade .item-main:is(:hover,:focus-within,.force-actions) .meta-time{opacity:0}
+.wr-settings{font:13px Geist,sans-serif;display:flex;flex-direction:column;overflow:auto;gap:12px;padding:10px 14px 16px;color:#ededf0;scrollbar-width:thin}
+.wr-settings>*{flex:none}.wr-settings.wr-top{display:grid;grid-template-columns:repeat(4,minmax(172px,1fr));gap:12px}
+.wr-settings [role=alert]{color:#ffb8ae}
+.wr-settings>div>span{display:block;color:#c4c4c8;font-size:12px}
+.wr-settings button{font:inherit;color:inherit;cursor:pointer;border:0;background:transparent}
+.wr-settings .wr-toggle{display:flex;align-items:center;justify-content:space-between;text-align:left;gap:6px;padding:2px 0}
+.wr-toggle i{width:36px;height:22px;flex:none;background:#ffffff29;border-radius:12px;padding:2px;box-sizing:border-box}
+.wr-toggle i:after{content:'';display:block;width:18px;height:18px;border-radius:50%;background:#fff}
+.wr-toggle[aria-checked=true] i{background:#6863ee}.wr-toggle[aria-checked=true] i:after{transform:translateX(14px)}
+.wr-options,.wr-settings .hotkey-field,.wr-settings .hotkey-field-content,.wr-settings .hotkey-keycaps-row{display:flex;align-items:center;gap:3px}
+.wr-options,.wr-settings .hotkey-field{padding:3px;background:#ffffff0d;border-radius:10px;margin-top:5px;min-height:30px;flex-wrap:wrap;cursor:pointer}
+.wr-options button{flex:1;white-space:nowrap;border-radius:7px;font-size:12px;min-height:25px;padding:0 4px}
+.wr-options button:hover{background:#ffffff10}.wr-options button[aria-pressed=true]{background:#1c1c1f;box-shadow:0 0 0 1px #ffffff18}
+.wr-settings .hotkey-field-content{flex:1;justify-content:space-between;padding:0 5px}
+.wr-settings kbd{font:12px Geist;color:white}
+
+.blade .item-main.previewing .body{filter:none;opacity:1;transition:none}
+.blade .actions .act,.blade .actions .act:after{animation:none!important}
+.wr-settings .hotkey-field-content span{display:inline-flex;align-items:center;gap:4px}
+
+/* Filters sit at the start of the header, aligned with the cards below. */
+.blade .header:not(.header-horizontal) .filter-segmented-track{position:relative!important;justify-self:start;width:max-content}
+.wr-filters{display:flex;gap:1px;padding:3px;border-radius:16px;background:#ffffff0e}
+.wr-filters button{width:25px;height:25px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;color:#c6c6cb;background:none;cursor:pointer}
+.wr-filters button:hover{background:#ffffff16;color:white}
+.wr-filters button[aria-pressed=true]{color:#18181b;background:#f5f5f6}
+.blade-container .blade{background:transparent!important;border:0!important;box-shadow:none!important}
+.wr-movie{display:grid;gap:12px;min-width:0;grid-template-columns:minmax(0,1fr);font:14px/1.5 Geist,sans-serif;color:#f0f0f2}
+.wr-movie-actions,.wr-transcript header,.wr-movie-actions button,.wr-transcript button{display:flex;align-items:center;gap:7px}
+.wr-transcript header{justify-content:space-between}
+.wr-transcript strong{font-size:13px;font-weight:550}
+.wr-transcript [role=region]{font:14px/1.55 Geist,sans-serif;max-height:min(22vh,154px);overflow:auto;scrollbar-width:thin;user-select:text;cursor:text;white-space:pre-wrap;overflow-wrap:anywhere;color:#dcdce0;margin-top:6px}
+.wr-transcript p,.wr-transcript small{margin:5px 0 0;display:block;color:#bcbcc2;font-size:12px}
+.wr-transcript button,.wr-movie-actions button{border:0;border-radius:9px;padding:7px 10px;font-size:12px;font-weight:500;color:#e7e7ea;background:#ffffff0e;cursor:pointer}
+.wr-transcript button{color:#d4d4d8;background:transparent}
+.wr-movie-actions button{justify-content:center;flex:1}
+.wr-movie-actions button:hover,.wr-transcript button:hover{background:#ffffff19}
+
+.wr-transcript .wr-copy{color:inherit;padding:6px;border-radius:7px}
+.wr-transcript p[hidden]{display:none}
+
+/* Video cards: action pill centred in the footer row, under the thumbnail. */
+.blade .item-main.is-video .actions{left:50%;right:auto;bottom:2px;height:24px;width:max-content;max-width:calc(100% - 12px);padding:1px 3px;transform:translateX(-50%) scale(.96);transform-origin:50% 100%}
+.blade .item-main.is-video:is(:hover,:focus-within,.force-actions) .actions{transform:translateX(-50%) scale(1)}
+
+/* Copy feedback: Copy -> Check swap plus a short press pulse. */
+.act-swap{position:relative;z-index:1;display:grid;place-items:center}
+/* Spacing, not a rule, sets the destructive action apart. */
+.blade .act-divider{width:4px;background:none!important;margin:0}
+.act-swap>svg{grid-area:1/1;transition:opacity 140ms cubic-bezier(.22,1,.36,1),transform 220ms cubic-bezier(.22,1,.36,1)}
+.act-swap-to{opacity:0;transform:scale(.5)}
+.act[data-copied] .act-swap-from{opacity:0;transform:scale(.5)}
+.act[data-copied] .act-swap-to{opacity:1;transform:scale(1);color:#86efac}
+.blade .actions .act[data-copied]{animation:act-copied-pulse 360ms cubic-bezier(.22,1,.36,1)!important}
+@keyframes act-copied-pulse{0%{transform:scale(1)}30%{transform:scale(.86)}100%{transform:scale(1)}}
+
+/* Censor / reveal: content settles in instead of popping. */
+.censored-preview,.item-content[data-unveiling]>*{animation:censor-settle 260ms cubic-bezier(.22,1,.36,1) both}
+@keyframes censor-settle{from{opacity:0;transform:scale(.985)}to{opacity:1;transform:none}}
+
+/* The library forces data-motion=reduce for performance; these small
+   composite-only cues stay on unless the OS asks for reduced motion. */
+@media (prefers-reduced-motion:no-preference){
+  :root[data-motion='reduce'] .blade .act-swap>svg{transition-duration:140ms,220ms!important}
+  :root[data-motion='reduce'] .blade .actions .act[data-copied]{animation-duration:360ms!important}
+  :root[data-motion='reduce'] .blade .censored-preview,
+  :root[data-motion='reduce'] .blade .item-content[data-unveiling]>*{animation-duration:260ms!important}
+}
+@media (prefers-reduced-motion:reduce){
+  .act-swap>svg{transition:none}
+  .blade .actions .act[data-copied],.censored-preview,.item-content[data-unveiling]>*{animation:none!important}
+}
+
+/* Settings: internal scroll only, no chrome scrollbar; a soft edge hints at more. */
+.wr-settings{scrollbar-width:none;overscroll-behavior:contain;scroll-behavior:smooth;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 14px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 14px),transparent)}
+.wr-settings::-webkit-scrollbar{display:none}
+@media (prefers-reduced-motion:reduce){.wr-settings{scroll-behavior:auto}}
+
+/* Video preview: the flyout body becomes a column that never overflows.
+   The video keeps its ratio inside a capped height and the transcript scrolls
+   on its own, so nothing is clipped at any panel height. */
+/* Video flyout: the body never scrolls (overflow:clip also blocks focus-driven
+   scrolling, which used to push the top of the video out of view). When room is
+   short the transcript gives way first, then the video letterboxes. */
+.preview-flyout-body:has(>.wr-movie){overflow:clip!important;display:flex;flex-direction:column}
+.preview-flyout .wr-movie{display:flex;flex-direction:column;gap:12px;flex:0 1 auto;min-height:0}
+.preview-flyout .wr-movie>.wr-movie-actions{flex:none}
+.preview-flyout .wr-movie>.library-video-player{display:flex;flex-direction:column;flex:0 1 auto;min-height:150px}
+.preview-flyout .wr-movie .library-video-player video{flex:0 1 auto;min-height:96px;max-height:min(52vh,calc(100vh - 260px));height:auto}
+.preview-flyout .wr-movie .library-video-controls{flex:none}
+.preview-flyout .wr-transcript{display:flex;flex-direction:column;min-height:0;flex:0 40 auto}
+.preview-flyout .wr-transcript [role=region]{flex:0 1 auto;min-height:48px;max-height:40vh;overflow:auto;overscroll-behavior:contain;scrollbar-width:none}
+.preview-flyout .wr-transcript [role=region]::-webkit-scrollbar{display:none}
+.preview-flyout .wr-transcript [role=region]{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 18px),transparent);padding-bottom:10px}
+.preview-flyout .library-video-controls output{min-width:76px}
+.wr-transcript.is-empty strong{color:#a1a1aa;font-weight:500}
+.wr-transcript.is-empty button{background:#ffffff0e;color:#e7e7ea}

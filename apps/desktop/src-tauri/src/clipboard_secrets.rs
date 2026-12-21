@@ -58,6 +58,17 @@ const KNOWN_KEY_PREFIXES: &[&str] = &[
     "sq0atp-",
     "sq0csp-",
     "dg_",
+    "sk-or-v1-",
+    "xapp-",
+    "xoxe-",
+    "ya29.",
+    "shpat_",
+    "shpss_",
+    "dop_v1_",
+    "glsa_",
+    "nvapi-",
+    "pplx-",
+    "r8_",
 ];
 
 fn has_known_prefix(token: &str) -> bool {
@@ -84,6 +95,27 @@ fn is_jwt(token: &str) -> bool {
         })
 }
 
+/// Telegram bot token: `123456789:AA…` (numeric bot id, a colon and a 35-char secret).
+fn is_bot_token(token: &str) -> bool {
+    let Some((id, secret)) = token.split_once(':') else { return false; };
+    (8..=12).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && secret.len() >= 30
+        && secret.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+/// Three base64url segments like a Discord bot token (`<id>.<time>.<hmac>`), not a JWT
+/// (those start with `eyJ`) and not a dotted name (each segment is long and mixed).
+fn is_dotted_token(token: &str) -> bool {
+    let parts: Vec<&str> = token.split('.').collect();
+    let base64url = |p: &str| p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    parts.len() == 3
+        && parts[0].len() >= 20
+        && parts[1].len() >= 6
+        && parts[2].len() >= 25
+        && parts.iter().all(|p| base64url(*p))
+        && parts.iter().any(|p| p.bytes().any(|b| b.is_ascii_digit()))
+        && parts.iter().any(|p| p.bytes().any(|b| b.is_ascii_uppercase()))
+}
 fn has_private_key_block(text: &str) -> bool {
     text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----")
 }
@@ -216,7 +248,7 @@ fn looks_like_uuid(s: &str) -> bool {
 }
 
 fn is_probable_password(trimmed: &str) -> bool {
-    if trimmed.len() < 12
+    if trimmed.len() < 10
         || trimmed.len() > 128
         || trimmed.contains(char::is_whitespace)
         || !trimmed.is_ascii()
@@ -263,6 +295,10 @@ fn is_probable_password(trimmed: &str) -> bool {
     // like `WhisperaDesktopV2` or `ReleaseBuild2026` never trigger false positives).
     let strong_mix = (has_symbol && classes >= 3)
         || (classes >= 3 && trimmed.len() >= 16 && digit_count >= 3 && digit_transitions >= 3);
+    // Shorter passwords count only with every character class present.
+    if trimmed.len() < 12 {
+        return trimmed.len() >= 10 && has_symbol && classes == 4 && shannon_entropy(trimmed) >= 3.0;
+    }
     strong_mix && shannon_entropy(trimmed) >= 3.45
 }
 
@@ -276,14 +312,18 @@ pub fn detect(text: &str) -> Option<SecretKind> {
     if has_private_key_block(trimmed) {
         return Some(SecretKind::PrivateKey);
     }
-    let candidate = trimmed
-        .strip_prefix("Bearer ")
-        .or_else(|| trimmed.strip_prefix("bearer "))
-        .or_else(|| trimmed.strip_prefix("Token "))
-        .unwrap_or(trimmed)
+    let header = ["Authorization:", "authorization:", "X-API-Key:", "x-api-key:"]
+        .iter()
+        .find_map(|name| trimmed.strip_prefix(name))
+        .map(str::trim);
+    let value = header.unwrap_or(trimmed);
+    let candidate = ["Bearer ", "bearer ", "Token ", "token "]
+        .iter()
+        .find_map(|scheme| value.strip_prefix(scheme))
+        .unwrap_or(value)
         .trim();
     if !candidate.contains(char::is_whitespace) {
-        if has_known_prefix(candidate) {
+        if has_known_prefix(candidate) || is_bot_token(candidate) || (!candidate.starts_with("eyJ") && is_dotted_token(candidate)) {
             return Some(SecretKind::ApiKey);
         }
         if is_jwt(candidate) {
@@ -342,5 +382,23 @@ mod tests {
         assert_eq!(detect("ReleaseBuild2026"), None);
         assert_eq!(detect("const count = items.filter(x => x.ok).length;"), None);
         assert_eq!(detect("API_KEY=changeme"), None);
+        // Short or dotted ordinary text stays visible.
+        assert_eq!(detect("version.1.2"), None);
+        assert_eq!(detect("com.example.whispera.desktop"), None);
+        assert_eq!(detect("12:30"), None);
+        assert_eq!(detect("Precio: $1.234,56"), None);
+    }
+
+    #[test]
+    fn detects_headers_bot_tokens_and_short_strong_passwords() {
+        assert_eq!(detect(concat!("Authorization: Bearer ghp_", "1234567890abcdefghijklmnop")), Some(SecretKind::ApiKey));
+        assert_eq!(detect(concat!("sk-or-v1-", "0123456789abcdef0123456789abcdef")), Some(SecretKind::ApiKey));
+        assert_eq!(detect(concat!("123456789:", "AAHk4bQx9Lm2Np7Rs5Tu8Vw0Yz3Ab6Cd1Ef")), Some(SecretKind::ApiKey));
+        assert_eq!(
+            detect(concat!("MTA4NzY1NDMyMTIzNDU2Nzg5", ".", "GxYz9A", ".", "abcDEF123ghiJKL456mnoPQR789stu")),
+            Some(SecretKind::ApiKey)
+        );
+        assert_eq!(detect("P@ssw0rd!Q"), Some(SecretKind::Password));
+        assert_eq!(detect("Z9!qL2@xR7"), Some(SecretKind::Password));
     }
 }

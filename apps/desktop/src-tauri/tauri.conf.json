@@ -46,8 +46,8 @@
       "../public/sound-lab/HANDY-LICENSE.txt": "sound-lab/HANDY-LICENSE.txt"
     },
     "icon": [
-      "icons/cristal/icon.png",
-      "icons/cristal/icon.ico"
+      "icons/perro/icon.png",
+      "icons/perro/icon.ico"
     ],
     "windows": {
       "webviewInstallMode": {
@@ -55,8 +55,8 @@
         "silent": true
       },
       "nsis": {
-        "installerIcon": "icons/cristal/icon.ico",
-        "uninstallerIcon": "icons/cristal/icon.ico",
+        "installerIcon": "icons/perro/icon.ico",
+        "uninstallerIcon": "icons/perro/icon.ico",
         "installMode": "currentUser",
         "languages": [
           "English",

@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {emitTo,type UnlistenFn} from '@tauri-apps/api/event';
 import {Monitor} from 'lucide-react';
@@ -11,6 +11,8 @@ import {commandKey,isMac} from './platform';
 import MonitorPicker,{type MonitorInfo} from './MonitorPicker';
 import './screen-recorder.css';
 import {frozenImageType} from './frozen-image';
+
+const LazyScreenInk = lazy(() => import('./ScreenEditor').then(m => ({ default: m.ScreenInk })));
 
 type Appearance = Pick<Settings,'color'|'pattern'|'recorderScale'> & {frameColor:string};
 type Status = { phase: string; seconds: number; path: string; error: string; copied: boolean; notice?: string };
@@ -65,15 +67,22 @@ export function ScreenOverlay() {
       if(alive&&phase==='selecting')
         await reset(await invoke<'video'|'image'>('screen_selection_kind'));
       else if(alive){
-        // Created while the native selector was open: the frame context may predate our listeners.
+        // Created while the native selector was open: the frame/ink context may predate our listeners.
         const context=await invoke<CaptureContext|null>('screen_editor_context');
         const {getCurrentWindow}=await import('@tauri-apps/api/window');
-        if(alive&&context?.rect&&context.kind==='video'&&context.source_label===getCurrentWindow().label){setEditor(context);setInitialized(true);}
+        if(alive&&context?.rect&&context.source_label===getCurrentWindow().label){setEditor(context);setInitialized(true);}
       }
     })().catch(()=>{});
     return()=>{alive=false;if(imageUrl)URL.revokeObjectURL(imageUrl);off.forEach(remove=>remove());};
   },[]);
-  return !initialized ? null : editor?.rect ? <EditableCaptureFrame context={editor}/> : stage ? <ScreenIndicator rect={stage.rect} kind={stage.kind}/> : <ScreenSelection key={epoch} kind={kind} frameColor={frameColor} snapshot={snapshot}/>;
+  return !initialized ? null : editor?.rect ? (
+    editor.embedded_ink === false
+      ? <Suspense fallback={null}><LazyScreenInk context={editor}/></Suspense>
+      : <>
+          {editor.embedded_ink && <Suspense fallback={null}><LazyScreenInk context={editor} embedded /></Suspense>}
+          <EditableCaptureFrame context={editor}/>
+        </>
+  ) : stage ? <ScreenIndicator rect={stage.rect} kind={stage.kind}/> : <ScreenSelection key={epoch} kind={kind} frameColor={frameColor} snapshot={snapshot}/>;
 }
 export function ScreenSelection({kind='video',frameColor='#ffffff',snapshot,onPreparing}:{kind?:'video'|'image';frameColor?:string;snapshot?:string;onPreparing?:(rect:Rect)=>void}={}) {
   const [origin, setOrigin] = useState<Point>();

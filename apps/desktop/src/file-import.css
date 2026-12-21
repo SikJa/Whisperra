@@ -328,3 +328,5 @@
   .file-progress > i { animation: none; margin-inline: auto; }
   .file-transcribe-wave > i { animation: none; }
 }
+
+.file-work-state > .file-progress { margin-top: 14px; }

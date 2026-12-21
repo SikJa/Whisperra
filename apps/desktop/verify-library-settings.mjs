@@ -48,7 +48,7 @@ try{
  await silencePage(page);
  await page.addInitScript({content:`(${installNativeMock.toString()})({});(${installLibraryMock.toString()})();`});
  await page.goto(process.env.LIBRARY_TEST_URL||process.env.WHISPERA_TEST_URL||`http://127.0.0.1:${server.address().port}/`);
- await page.getByRole('button',{name:'Portapapeles',exact:true}).click();
+ await page.getByRole('button',{name:'Todas las secciones'}).click();await page.getByRole('button',{name:'Portapapeles',exact:true}).click();
  await page.locator('[data-library-id="text"]').waitFor();
  assert.equal(await page.getByRole('tab',{name:'Biblioteca',exact:true}).getAttribute('aria-selected'),'true');
  const rows=page.locator('.library-item');
@@ -67,8 +67,8 @@ try{
  await row('text').getByRole('button',{name:'Copiar',exact:true}).click();await page.getByText('Copiado.',{exact:true}).waitFor();
  await row('text').getByRole('button',{name:'Fijar',exact:true}).click();await row('text').getByRole('button',{name:'Desfijar',exact:true}).waitFor();
  await row('text').getByRole('button',{name:'Desfijar',exact:true}).click();await row('text').getByRole('button',{name:'Fijar',exact:true}).waitFor();
- await row('image').getByRole('button',{name:'Editar imagen',exact:true}).click();await waitCall('library_media_open');
- assert.deepEqual(await page.evaluate(()=>window.calls.find(call=>call.command==='library_media_open').args),{id:'image',mode:'canvas'});
+ assert.equal(await row('image').getByRole('button',{name:'Editar imagen',exact:true}).count(),0);
+ assert.equal(await page.evaluate(()=>window.calls.some(c=>c.command==='library_media_open')),false);
  await row('file').getByRole('button',{name:'Abrir ubicación',exact:true}).click();await waitCall('library_action','reveal');
  assert.equal(await row('text').getByRole('button',{name:'Abrir ubicación',exact:true}).count(),0);
  for(const id of ['video','text','link','file']){
@@ -103,17 +103,7 @@ try{
 
  await page.waitForFunction(()=>window.libraryPreferences.historyLimit===120&&window.libraryPreferences.autoDeleteHours===0);
  assert.equal(await page.evaluate(()=>window.libraryPreferences.transcribeVideo),true);
- await page.getByRole('button',{name:'Elegir color',exact:true}).click();
- await page.getByRole('button',{name:'Morado',exact:true}).click();
- await page.waitForFunction(()=>window.libraryPreferences.backgroundColor==='#9024DC');
- await page.getByRole('button',{name:'Blanco',exact:true}).click();
- await page.waitForFunction(()=>window.libraryPreferences.backgroundColor==='#F3F3F3');
- await page.getByRole('button',{name:'Personalizado',exact:true}).click();
- await page.getByRole('textbox',{name:'Código HEX'}).fill('#12AB67');
- await page.getByRole('textbox',{name:'Código HEX'}).press('Enter');
- await page.waitForFunction(()=>window.libraryPreferences.backgroundColor?.toLowerCase()==='#12ab67');
- assert.equal(await page.evaluate(()=>window.libraryPreferences.historyLimit),120);
- await page.getByRole('button',{name:'Cerrar paleta'}).click();
+ assert.equal(await page.getByRole('button',{name:'Elegir color',exact:true}).count(),0);
  const patch=await page.evaluate(()=>window.calls.find(c=>c.command==='library_action'&&c.args.action==='settings').args.value);assert.ok(!('toggleHotkey' in patch));
  await page.getByRole('tab',{name:'Configuración',exact:true}).focus();await page.keyboard.press('ArrowLeft');
  assert.equal(await page.getByRole('tab',{name:'Biblioteca',exact:true}).getAttribute('aria-selected'),'true');
@@ -129,5 +119,5 @@ try{
  await page.getByText('Guardado automáticamente',{exact:true}).waitFor();
  assert.equal(await page.evaluate(()=>window.libraryPreferences.toggleHotkey),'Control+Alt+KeyB');
  assert.ok(!await page.evaluate(()=>window.calls.some(c=>['screen_start','screen_select','library_drag','library_collect','library_pick'].includes(c.command))));assert.deepEqual(errors,[]);
- console.log('PASS: library tabs, real-API contract mocks, filters, search, copy/pin/delete/reveal/canvas/shelf, errors, pagination, settings persistence and shortcuts. Silent headless; no native effects.');
+ console.log('PASS: library tabs, real-API contract mocks, filters, search, copy/pin/delete/reveal/shelf, errors, pagination, settings persistence and shortcuts. Silent headless; no native effects.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

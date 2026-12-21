@@ -7,7 +7,9 @@ import { native } from './client';
 
 // Adapted from the user's Kinetics Switch Spring and Copy Button resources.
 export function SettingsSwitch({ id, label, checked, disabled, onChange }: { id?: string; label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
-  return <button id={id} type="button" role="switch" aria-label={label} aria-checked={checked} className="kin-switch" data-on={checked} disabled={disabled} onClick={() => onChange(!checked)}><span className="kin-switch-thumb" /></button>;
+  const animate=useRef(false)
+  const preview=document.documentElement.dataset.settingsShell==='true'||location.pathname.endsWith('/ajustes.html')
+  return <button id={id} type="button" role="switch" aria-label={label} aria-checked={checked} className={preview?'kin-switch t-toggle'+(animate.current?' is-init':''):'kin-switch'} data-on={checked} disabled={disabled} onClick={() => {animate.current=true;onChange(!checked)}}><span className={preview?'kin-switch-thumb t-toggle-thumb':'kin-switch-thumb'} /></button>;
 }
 
 export function CopyButton({ text }: { text: string }) {

@@ -37,12 +37,31 @@ pub struct SystemMemory {
     pub available_mb: u64,
 }
 
-/// Pure policy: pressure when Windows signals it or free RAM crosses either threshold.
-pub fn under_pressure(memory: SystemMemory, kernel_low: bool) -> bool {
-    kernel_low
-        || (memory.total_mb > 0
-            && (memory.available_mb < LOW_AVAILABLE_MB
-                || memory.available_mb.saturating_mul(100) < memory.total_mb.saturating_mul(LOW_AVAILABLE_PERCENT)))
+/// Extra free RAM required before a pressure episode ends, so the guard does not flap
+/// (and destroy windows again) every time free RAM wobbles around the threshold.
+pub const RECOVER_MARGIN_MB: u64 = 512;
+
+/// Free RAM under which this machine counts as low, in MB (the stricter of both limits).
+fn low_line(total_mb: u64) -> u64 {
+    LOW_AVAILABLE_MB.max(total_mb.saturating_mul(LOW_AVAILABLE_PERCENT) / 100)
+}
+
+/// Pure policy. Free RAM decides: under the threshold is pressure, and an episode only
+/// ends once free RAM is `RECOVER_MARGIN_MB` above it (`was` = already under pressure).
+/// Windows' low-memory signal follows free pages, not available RAM: with a large standby
+/// cache it stays raised with 3-4 GB available (measured: 344 false alarms that destroyed
+/// the recorder, panel and model over and over). It only counts inside that margin.
+pub fn under_pressure(memory: SystemMemory, kernel_low: bool, was: bool) -> bool {
+    if memory.total_mb == 0 {
+        // Unknown RAM: only the kernel signal is left to go by.
+        return kernel_low;
+    }
+    let line = low_line(memory.total_mb);
+    if memory.available_mb < line {
+        return true;
+    }
+    let near = memory.available_mb < line.saturating_add(RECOVER_MARGIN_MB);
+    near && (was || kernel_low)
 }
 
 #[cfg(windows)]
@@ -105,10 +124,13 @@ mod kernel {
 /// Windows signals low memory, or free RAM is under the safety threshold.
 pub fn is_low_memory() -> bool {
     #[cfg(windows)]
-    if kernel::low() {
-        return true;
+    let kernel_low = kernel::low();
+    #[cfg(not(windows))]
+    let kernel_low = false;
+    match system_memory() {
+        Some(memory) => under_pressure(memory, kernel_low, PRESSURE.load(Ordering::SeqCst)),
+        None => kernel_low,
     }
-    system_memory().is_some_and(|memory| under_pressure(memory, false))
 }
 pub fn available_mb() -> Option<u64> {
     system_memory().map(|m| m.available_mb)
@@ -257,8 +279,9 @@ fn guard_loop(app: tauri::AppHandle) {
     loop {
         let signalled = kernel::wait(POLL);
         let memory = system_memory().unwrap_or_default();
-        let pressure = under_pressure(memory, signalled || kernel::low());
-        let was = PRESSURE.swap(pressure, Ordering::SeqCst);
+        let was = PRESSURE.load(Ordering::SeqCst);
+        let pressure = under_pressure(memory, signalled || kernel::low(), was);
+        PRESSURE.store(pressure, Ordering::SeqCst);
         if pressure && !was {
             note(&format!(
                 "RAM baja: {} MB libres de {} MB. Liberando ventanas y modelo inactivos.",
@@ -266,6 +289,9 @@ fn guard_loop(app: tauri::AppHandle) {
             ));
         } else if !pressure && was {
             note(&format!("RAM normal otra vez: {} MB libres.", memory.available_mb));
+        }
+        if !pressure {
+            last_release = None;
         }
         if pressure && last_release.is_none_or(|at| at.elapsed() >= RELEASE_COOLDOWN) {
             last_release = Some(Instant::now());
@@ -361,6 +387,12 @@ pub struct MemoryStats {
     pub system_total_mb: u64,
     pub system_available_mb: u64,
     pub low_memory: bool,
+    pub cpu_percent: f64,
+    pub gpu_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_memory_mb: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -368,6 +400,7 @@ struct ProcessSample {
     pid: u32,
     working_set: u64,
     private: u64,
+    cpu_100ns: u64,
 }
 
 /// Descendants of `root` (children, grandchildren…) from `(pid, parent)` pairs. A parent id
@@ -417,7 +450,109 @@ fn summarize(own: ProcessSample, children: &[ProcessSample], windows: Vec<String
         system_total_mb: memory.map(|m| m.total_mb).unwrap_or_default(),
         system_available_mb: memory.map(|m| m.available_mb).unwrap_or_default(),
         low_memory: low,
+        cpu_percent: 0.0,
+        gpu_label: String::new(),
+        gpu_percent: None,
+        gpu_memory_mb: None,
     }
+}
+
+/// Extracts the numeric PID from a Windows GPU PDH instance name
+/// (`pid_<PID>_luid_0x...`).
+fn parse_gpu_instance_pid(instance: &str) -> Option<u32> {
+    let rest = instance.strip_prefix("pid_")?;
+    let end = rest.find('_').unwrap_or(rest.len());
+    rest[..end].parse::<u32>().ok()
+}
+
+/// Groups GPU Engine counters by adapter + engine (`luid_..._eng_..._engtype_...`),
+/// stripping the leading `pid_<PID>_` prefix so multiple processes in the same tree
+/// aggregate on the same engine without double-counting across engines.
+fn gpu_engine_bucket(instance: &str) -> &str {
+    let Some(rest) = instance.strip_prefix("pid_") else {
+        return instance;
+    };
+    match rest.find('_') {
+        Some(idx) => &rest[idx + 1..],
+        None => instance,
+    }
+}
+
+/// Aggregates real per-process-tree GPU utilization % across all GPU engines,
+/// matching Windows Task Manager semantics: sum per engine across tree PIDs,
+/// then take the highest engine utilization (clamped to `0.0..=100.0`).
+fn aggregate_gpu_percent(entries: &[(String, f64)], pids: &std::collections::HashSet<u32>) -> f64 {
+    let mut by_engine: HashMap<&str, f64> = HashMap::new();
+    for (name, value) in entries {
+        if !value.is_finite() || *value < 0.0 {
+            continue;
+        }
+        if parse_gpu_instance_pid(name).is_some_and(|pid| pids.contains(&pid)) {
+            *by_engine.entry(gpu_engine_bucket(name)).or_insert(0.0) += *value;
+        }
+    }
+    let peak = by_engine.into_values().fold(0.0_f64, f64::max);
+    (peak.clamp(0.0, 100.0) * 10.0).round() / 10.0
+}
+
+/// Sums real dedicated/local GPU memory (bytes -> MB) across all PIDs in the tree.
+fn aggregate_gpu_memory_mb(entries: &[(String, f64)], pids: &std::collections::HashSet<u32>) -> f64 {
+    let total_bytes: f64 = entries
+        .iter()
+        .filter(|(name, value)| {
+            value.is_finite()
+                && *value > 0.0
+                && parse_gpu_instance_pid(name).is_some_and(|pid| pids.contains(&pid))
+        })
+        .map(|(_, value)| *value)
+        .sum();
+    megabytes(total_bytes.round().max(0.0) as u64)
+}
+
+/// Real CPU % across the process tree from consecutive per-PID 100 ns kernel+user totals.
+fn compute_cpu_percent(
+    prev: &HashMap<u32, u64>,
+    curr: &HashMap<u32, u64>,
+    elapsed: Duration,
+    logical_cpus: usize,
+) -> f64 {
+    let elapsed_100ns = elapsed.as_secs_f64() * 10_000_000.0;
+    let cpus = logical_cpus.max(1) as f64;
+    if elapsed_100ns < 100_000.0 {
+        return 0.0;
+    }
+    let delta: u64 = curr
+        .iter()
+        .filter_map(|(pid, &now_t)| prev.get(pid).map(|&old_t| now_t.saturating_sub(old_t)))
+        .sum();
+    let pct = (delta as f64 / (elapsed_100ns * cpus)) * 100.0;
+    (pct.clamp(0.0, 100.0) * 10.0).round() / 10.0
+}
+
+fn sample_tree_cpu_percent(own: ProcessSample, children: &[ProcessSample]) -> f64 {
+    static PREV: OnceLock<std::sync::Mutex<Option<(Instant, HashMap<u32, u64>, f64)>>> = OnceLock::new();
+    let mutex = PREV.get_or_init(|| std::sync::Mutex::new(None));
+    let mut curr = HashMap::with_capacity(1 + children.len());
+    curr.insert(own.pid, own.cpu_100ns);
+    for child in children {
+        curr.insert(child.pid, child.cpu_100ns);
+    }
+    let now = Instant::now();
+    let cpus = std::thread::available_parallelism().map(usize::from).unwrap_or(1);
+    let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    let pct = match guard.as_ref() {
+        Some((prev_at, prev_map, last_pct)) => {
+            let elapsed = now.saturating_duration_since(*prev_at);
+            if elapsed < Duration::from_millis(250) {
+                *last_pct
+            } else {
+                compute_cpu_percent(prev_map, &curr, elapsed, cpus)
+            }
+        }
+        None => 0.0,
+    };
+    *guard = Some((now, curr, pct));
+    pct
 }
 
 #[cfg(windows)]
@@ -485,11 +620,190 @@ mod process {
             )
         }
         .ok()?;
+        let (mut creation, mut exit, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let cpu_100ns = if unsafe { GetProcessTimes(process.0, &mut creation, &mut exit, &mut kernel, &mut user) }.is_ok() {
+            let k = (u64::from(kernel.dwHighDateTime) << 32) | u64::from(kernel.dwLowDateTime);
+            let u = (u64::from(user.dwHighDateTime) << 32) | u64::from(user.dwLowDateTime);
+            k.saturating_add(u)
+        } else {
+            0
+        };
         Some(ProcessSample {
             pid,
             working_set: counters.WorkingSetSize as u64,
             private: counters.PrivateUsage as u64,
+            cpu_100ns,
         })
+    }
+}
+
+#[cfg(windows)]
+mod gpu_pdh {
+    use super::{aggregate_gpu_memory_mb, aggregate_gpu_percent};
+    use std::{
+        collections::HashSet,
+        sync::{Mutex, OnceLock},
+        time::{Duration, Instant},
+    };
+    use windows::{
+        core::w,
+        Win32::System::Performance::{
+            PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+            PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_CSTATUS_VALID_DATA,
+            PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+        },
+    };
+
+    const PDH_CSTATUS_NEW_DATA: u32 = 1;
+    const MAX_PDH_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
+    struct Sampler {
+        query: isize,
+        engine: isize,
+        memory: isize,
+        samples: u32,
+        last_at: Option<Instant>,
+        last_percent: Option<f64>,
+        last_memory_mb: Option<f64>,
+    }
+
+    impl Drop for Sampler {
+        fn drop(&mut self) {
+            if self.query != 0 {
+                unsafe {
+                    let _ = PdhCloseQuery(PDH_HQUERY(self.query as *mut _));
+                }
+            }
+        }
+    }
+
+    impl Sampler {
+        fn open() -> Option<Self> {
+            unsafe {
+                let mut query = PDH_HQUERY::default();
+                if PdhOpenQueryW(None, 0, &mut query) != 0 || query.is_invalid() {
+                    return None;
+                }
+                let mut engine = PDH_HCOUNTER::default();
+                let mut memory = PDH_HCOUNTER::default();
+                let eng_ok = PdhAddEnglishCounterW(
+                    query,
+                    w!(r"\GPU Engine(*)\Utilization Percentage"),
+                    0,
+                    &mut engine,
+                ) == 0;
+                let mem_ok = PdhAddEnglishCounterW(
+                    query,
+                    w!(r"\GPU Process Memory(*)\Local Usage"),
+                    0,
+                    &mut memory,
+                ) == 0;
+                if !eng_ok && !mem_ok {
+                    let _ = PdhCloseQuery(query);
+                    return None;
+                }
+                Some(Self {
+                    query: query.0 as isize,
+                    engine: if eng_ok { engine.0 as isize } else { 0 },
+                    memory: if mem_ok { memory.0 as isize } else { 0 },
+                    samples: 0,
+                    last_at: None,
+                    last_percent: None,
+                    last_memory_mb: None,
+                })
+            }
+        }
+
+        fn read_array(counter: isize) -> Option<Vec<(String, f64)>> {
+            if counter == 0 {
+                return None;
+            }
+            let handle = PDH_HCOUNTER(counter as *mut _);
+            unsafe {
+                let mut buf_size = 0u32;
+                let mut count = 0u32;
+                let status = PdhGetFormattedCounterArrayW(
+                    handle,
+                    PDH_FMT_DOUBLE,
+                    &mut buf_size,
+                    &mut count,
+                    None,
+                );
+                if status == 0 && count == 0 {
+                    return Some(Vec::new());
+                }
+                if status != PDH_MORE_DATA
+                    || buf_size == 0
+                    || buf_size as usize > MAX_PDH_BUFFER_BYTES
+                {
+                    return None;
+                }
+                // 8-byte aligned backing storage for PDH_FMT_COUNTERVALUE_ITEM_W array + trailing strings.
+                let words = (buf_size as usize).div_ceil(std::mem::size_of::<u64>());
+                let mut backing = vec![0u64; words];
+                let ptr = backing.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+                let status = PdhGetFormattedCounterArrayW(
+                    handle,
+                    PDH_FMT_DOUBLE,
+                    &mut buf_size,
+                    &mut count,
+                    Some(ptr),
+                );
+                if status != 0 {
+                    return None;
+                }
+                let items = std::slice::from_raw_parts(ptr, count as usize);
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let st = item.FmtValue.CStatus;
+                    if (st == PDH_CSTATUS_VALID_DATA || st == PDH_CSTATUS_NEW_DATA)
+                        && !item.szName.is_null()
+                    {
+                        if let Ok(name) = item.szName.to_string() {
+                            out.push((name, item.FmtValue.Anonymous.doubleValue));
+                        }
+                    }
+                }
+                Some(out)
+            }
+        }
+
+        fn sample(&mut self, pids: &HashSet<u32>) -> (Option<f64>, Option<f64>) {
+            let now = Instant::now();
+            if self
+                .last_at
+                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(250))
+            {
+                return (self.last_percent, self.last_memory_mb);
+            }
+            let status = unsafe { PdhCollectQueryData(PDH_HQUERY(self.query as *mut _)) };
+            if status != 0 {
+                return (self.last_percent, self.last_memory_mb);
+            }
+            self.samples = self.samples.saturating_add(1);
+            self.last_at = Some(now);
+            if let Some(entries) = Self::read_array(self.memory) {
+                self.last_memory_mb = Some(aggregate_gpu_memory_mb(&entries, pids));
+            }
+            // Utilization Percentage is a rate counter and requires two collections.
+            if self.samples >= 2 {
+                if let Some(entries) = Self::read_array(self.engine) {
+                    self.last_percent = Some(aggregate_gpu_percent(&entries, pids));
+                }
+            }
+            (self.last_percent, self.last_memory_mb)
+        }
+    }
+
+    pub fn sample(pids: &HashSet<u32>) -> (Option<f64>, Option<f64>) {
+        static STATE: OnceLock<Mutex<Option<Option<Sampler>>>> = OnceLock::new();
+        let mutex = STATE.get_or_init(|| Mutex::new(None));
+        let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = guard.get_or_insert_with(Sampler::open);
+        match slot.as_mut() {
+            Some(sampler) => sampler.sample(pids),
+            None => (None, None),
+        }
     }
 }
 
@@ -504,16 +818,30 @@ pub fn collect_stats(app: &tauri::AppHandle) -> MemoryStats {
     windows.sort();
     let memory = system_memory();
     let low = is_low_memory();
+    let gpu_label = crate::gpu_health::primary_gpu_name();
     #[cfg(windows)]
     {
         let own_pid = std::process::id();
         let tree = descendants(own_pid, &process::table(), process::created);
+        let mut pids = std::collections::HashSet::with_capacity(1 + tree.len());
+        pids.insert(own_pid);
+        pids.extend(tree.iter().copied());
         let own = process::sample(own_pid).unwrap_or(ProcessSample { pid: own_pid, ..Default::default() });
         let children: Vec<ProcessSample> = tree.into_iter().filter_map(process::sample).collect();
-        summarize(own, &children, windows, memory, low)
+        let mut stats = summarize(own, &children, windows, memory, low);
+        stats.cpu_percent = sample_tree_cpu_percent(own, &children);
+        stats.gpu_label = gpu_label;
+        let (gpu_percent, gpu_memory_mb) = gpu_pdh::sample(&pids);
+        stats.gpu_percent = gpu_percent;
+        stats.gpu_memory_mb = gpu_memory_mb;
+        stats
     }
     #[cfg(not(windows))]
-    summarize(ProcessSample::default(), &[], windows, memory, low)
+    {
+        let mut stats = summarize(ProcessSample::default(), &[], windows, memory, low);
+        stats.gpu_label = gpu_label;
+        stats
+    }
 }
 
 #[tauri::command]
@@ -557,12 +885,35 @@ mod tests {
     fn pressure_follows_the_kernel_signal_and_both_thresholds() {
         let pc = |total_mb, available_mb| SystemMemory { total_mb, available_mb };
         // The measured PC: 15.9 GB with 2.6 GB free is healthy.
-        assert!(!under_pressure(pc(16_281, 2_662), false));
-        assert!(under_pressure(pc(16_281, 2_662), true));
-        assert!(under_pressure(pc(16_281, 2_047), false), "under 2 GB free");
-        assert!(under_pressure(pc(32_768, 3_800), false), "under 12 % of 32 GB");
-        assert!(!under_pressure(pc(32_768, 4_000), false));
-        assert!(!under_pressure(SystemMemory::default(), false), "unknown memory is not pressure");
+        assert!(!under_pressure(pc(16_281, 2_662), false, false));
+        assert!(under_pressure(pc(16_281, 2_047), false, false), "under 2 GB free");
+        assert!(under_pressure(pc(32_768, 3_800), false, false), "under 12 % of 32 GB");
+        assert!(!under_pressure(pc(32_768, 4_000), false, false));
+        assert!(!under_pressure(SystemMemory::default(), false, false), "unknown memory is not pressure");
+        assert!(under_pressure(SystemMemory::default(), true, false), "unknown memory trusts the kernel");
+    }
+
+    #[test]
+    fn kernel_signal_with_gigabytes_available_is_not_pressure() {
+        let pc = |total_mb, available_mb| SystemMemory { total_mb, available_mb };
+        // Real lifecycle.log entries: "RAM baja: 3888 MB libres de 16271 MB" and the like.
+        for available in [3_888, 3_794, 3_430, 2_906] {
+            assert!(!under_pressure(pc(16_271, available), true, false), "{available} MB");
+        }
+        // Close to the line the kernel signal does count.
+        assert!(under_pressure(pc(16_271, 2_300), true, false));
+        assert!(!under_pressure(pc(16_271, 2_300), false, false));
+    }
+
+    #[test]
+    fn pressure_episode_needs_a_margin_to_end() {
+        let pc = |available_mb| SystemMemory { total_mb: 16_271, available_mb };
+        assert!(under_pressure(pc(1_900), false, false));
+        // Wobbling just above the line keeps the episode instead of flapping.
+        assert!(under_pressure(pc(2_166), false, true));
+        assert!(under_pressure(pc(2_500), false, true));
+        assert!(!under_pressure(pc(2_560), false, true));
+        assert!(!under_pressure(pc(3_000), true, true));
     }
 
     #[test]
@@ -571,7 +922,7 @@ mod tests {
         assert!(sweep_due("main", HIDDEN_WINDOW_RELEASE));
         assert!(sweep_due("details", HIDDEN_WINDOW_RELEASE));
         // These have their own generation-cancelled timers (library.rs, screen.rs, tray.rs, main.rs).
-        for label in ["recorder", "library", "screen-ink", "screen-tools", "tray-menu"] {
+        for label in ["recorder", "library", "screen-select-0", "screen-tools", "tray-menu"] {
             assert!(!sweep_due(label, Duration::from_secs(3600)), "{label}");
         }
     }
@@ -591,10 +942,10 @@ mod tests {
 
     #[test]
     fn stats_split_rust_and_webview_memory_in_camel_case() {
-        let own = ProcessSample { pid: 1, working_set: 60 * 1_048_576, private: 70 * 1_048_576 };
+        let own = ProcessSample { pid: 1, working_set: 60 * 1_048_576, private: 70 * 1_048_576, cpu_100ns: 0 };
         let children = [
-            ProcessSample { pid: 2, working_set: 40 * 1_048_576, private: 44 * 1_048_576 },
-            ProcessSample { pid: 3, working_set: 10 * 1_048_576, private: 152 * 1_048_576 + 314_573 },
+            ProcessSample { pid: 2, working_set: 40 * 1_048_576, private: 44 * 1_048_576, cpu_100ns: 0 },
+            ProcessSample { pid: 3, working_set: 10 * 1_048_576, private: 152 * 1_048_576 + 314_573, cpu_100ns: 0 },
         ];
         let stats = summarize(own, &children, vec!["recorder".into()], Some(SystemMemory { total_mb: 16_281, available_mb: 2_662 }), false);
         assert_eq!(stats.process_count, 3);
@@ -603,12 +954,16 @@ mod tests {
         assert_eq!(stats.private_mb, 266.3);
         assert_eq!(stats.working_set_mb, 110.0);
         let json = serde_json::to_value(&stats).unwrap();
-        for key in ["processCount", "workingSetMb", "privateMb", "rustMb", "webviewMb", "openWindows", "systemTotalMb", "systemAvailableMb", "lowMemory"] {
+        for key in ["processCount", "workingSetMb", "privateMb", "rustMb", "webviewMb", "openWindows", "systemTotalMb", "systemAvailableMb", "lowMemory", "cpuPercent", "gpuLabel"] {
             assert!(json.get(key).is_some(), "{key}");
         }
         // Deep idle: no WebView left, a single Rust process.
         let idle = summarize(own, &[], vec![], None, false);
         assert_eq!((idle.process_count, idle.webview_mb, idle.rust_mb), (1, 0.0, 70.0));
+        // Real CPU % delta ignores disappeared/new PIDs and scales by logical CPUs.
+        let prev = HashMap::from([(1u32, 10_000_000u64), (2u32, 5_000_000u64)]);
+        let curr = HashMap::from([(1u32, 15_000_000u64), (3u32, 9_000_000u64)]);
+        assert_eq!(compute_cpu_percent(&prev, &curr, Duration::from_secs(1), 4), 12.5);
     }
 
     #[test]
@@ -637,6 +992,40 @@ mod tests {
         assert_eq!(acted, vec![COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED.0]);
     }
 
+    #[test]
+    fn gpu_pdh_aggregation_filters_by_process_tree_and_takes_peak_engine() {
+        let pids = std::collections::HashSet::from([100u32, 200u32]);
+        assert_eq!(parse_gpu_instance_pid("pid_100_luid_0x0_0xA_phys_0_eng_0_engtype_3D"), Some(100));
+        assert_eq!(parse_gpu_instance_pid("invalid_instance"), None);
+
+        let engines = vec![
+            ("pid_100_luid_0x0_0xA_phys_0_eng_0_engtype_3D".to_string(), 12.4),
+            ("pid_200_luid_0x0_0xA_phys_0_eng_0_engtype_3D".to_string(), 8.2),
+            ("pid_200_luid_0x0_0xA_phys_0_eng_4_engtype_Copy".to_string(), 5.0),
+            ("pid_999_luid_0x0_0xA_phys_0_eng_0_engtype_3D".to_string(), 85.0),
+        ];
+        // PIDs 100 + 200 share engine 3D (12.4 + 8.2 = 20.6), Copy is 5.0, PID 999 ignored.
+        assert_eq!(aggregate_gpu_percent(&engines, &pids), 20.6);
+
+        let vram = vec![
+            ("pid_100_luid_0x0_0xA_phys_0".to_string(), 50.0 * 1_048_576.0),
+            ("pid_200_luid_0x0_0xA_phys_0".to_string(), 24.5 * 1_048_576.0),
+            ("pid_999_luid_0x0_0xA_phys_0".to_string(), 900.0 * 1_048_576.0),
+        ];
+        assert_eq!(aggregate_gpu_memory_mb(&vram, &pids), 74.5);
+
+        // Optional GPU fields omit cleanly when None and serialize camelCase when Some.
+        let mut stats = MemoryStats::default();
+        let empty = serde_json::to_value(&stats).unwrap();
+        assert!(empty.get("gpuPercent").is_none());
+        assert!(empty.get("gpuMemoryMb").is_none());
+        stats.gpu_percent = Some(14.3);
+        stats.gpu_memory_mb = Some(128.5);
+        let filled = serde_json::to_value(&stats).unwrap();
+        assert_eq!(filled["gpuPercent"], 14.3);
+        assert_eq!(filled["gpuMemoryMb"], 128.5);
+    }
+
     #[cfg(windows)]
     #[test]
     fn live_process_tree_includes_this_process() {
@@ -645,5 +1034,11 @@ mod tests {
         let own = process::sample(std::process::id()).expect("own process sample");
         assert!(own.private > 0 && own.working_set > 0);
         assert!(process::table().iter().any(|(pid, _)| *pid == std::process::id()));
+        // Real PDH GPU memory query runs cleanly without panicking.
+        let pids = std::collections::HashSet::from([std::process::id()]);
+        let (_pct, mem) = gpu_pdh::sample(&pids);
+        if let Some(mb) = mem {
+            assert!(mb >= 0.0);
+        }
     }
 }

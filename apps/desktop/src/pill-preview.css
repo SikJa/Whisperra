@@ -1,0 +1,44 @@
+/* Dictation pill preview in Apariencia and the Inicio card. Composite-only motion. */
+.pill-preview{display:block;flex:none;max-width:none}
+
+/* The zoom comes inline from PillPreview and follows the recorder size. */
+.pill-preview{transition:transform 180ms var(--ease-smooth-out,cubic-bezier(.22,1,.36,1))}
+
+/* Apariencia: same stage as the folder preview. */
+.wr06 .pill-stage{background:radial-gradient(60% 70% at 50% 50%,rgb(255 255 255 / .05),transparent 70%),rgb(255 255 255 / .025)}
+
+/* Inicio: the pill box replaces the folder thumbnail. */
+.wr06 .q-folder .q-folder-stage[data-artwork=pill]{width:260px;overflow:clip}
+.wr06 .q-folder .q-folder-stage[data-artwork=pill]>*{width:323px;height:36px}
+
+/* Accent presets, then the free picker. */
+.wr06 .pill-accents{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.wr06 .pill-accents .pill-accent{width:24px;height:24px;padding:0;border:1px solid rgb(255 255 255 / .22);border-radius:50%;background:var(--swatch);cursor:pointer;
+  box-shadow:0 0 0 0 transparent;transition:transform 140ms var(--ease-smooth-out,cubic-bezier(.22,1,.36,1)),box-shadow 140ms}
+.wr06 .pill-accents .pill-accent:hover{transform:scale(1.08)}
+/* The Inicio and app-wide button hovers must not repaint the swatch. */
+.wr06 .pill-accents button.pill-accent[role=radio]:is(:hover,:focus,:active){background:var(--swatch)}
+.wr06 .pill-accents .pill-accent:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.wr06 .pill-accents .pill-accent[aria-checked=true]{box-shadow:0 0 0 2px #0c0c0e,0 0 0 4px var(--swatch)}
+.wr06 .pill-accents .syka-color{margin-left:4px}
+.wr06 .q-main .q-folder-detail .pill-accents{justify-content:center;max-width:240px}
+.wr06 .q-main .q-folder-detail .pill-accents .syka-color{margin-left:0}
+.wr06 .q-main .q-folder-detail .pill-live-hint{text-align:center}
+
+.wr06 .pill-live-note{display:grid;gap:6px;padding:12px 14px;border:1px solid var(--hairline,#ffffff19);border-radius:12px;background:rgb(255 255 255 / .03)}
+.wr06 .pill-live-note p{margin:0;font-size:13px;line-height:1.45;color:var(--ink-3,#a3a3a3)}
+.wr06 .pill-live-note p[data-live]{font-weight:540;color:var(--ink-2,#d4d4d4)}
+.wr06 .pill-live-note p[data-live=true]{color:#7ee2a8}
+.wr06 .pill-live-hint{margin:0;font-size:12px;color:var(--ink-3,#a3a3a3)}
+.wr06 .pill-live-hint[data-live=true]{color:#7ee2a8}
+
+@media (prefers-reduced-motion: reduce){
+  .pill-preview,.wr06 .pill-accents .pill-accent{transition:none}
+  .wr06 .pill-accents .pill-accent:hover{transform:none}
+}
+
+/* Without WebGL2: five static bars in the pill's original red. */
+.pill-preview-fallback{display:flex;align-items:center;justify-content:center;gap:4px;width:48px;height:28px;border-radius:14px;background:#0a0c0c;box-shadow:inset 0 0 0 1px rgb(255 107 117 / .5)}
+.pill-preview-fallback i{width:3px;height:10px;border-radius:2px;background:#FF6B75}
+.pill-preview-fallback i:nth-child(2),.pill-preview-fallback i:nth-child(4){height:14px}
+.pill-preview-fallback i:nth-child(3){height:18px}

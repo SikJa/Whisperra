@@ -26,6 +26,8 @@ mod engine;
 mod floating_window;
 mod gpu_health;
 mod groq;
+mod key_pool;
+mod file_transcribe;
 mod local_asr;
 mod local_cleanup;
 mod local_models_custom;
@@ -49,6 +51,10 @@ mod onboarding;
 mod startup;
 mod paste;
 mod paste_focus;
+mod app_identity;
+mod clipboard_restore;
+mod delivery;
+mod dictation_options;
 mod video_audio_clock;
 mod profile;
 mod windows_capture_keys;
@@ -79,6 +85,7 @@ struct HotkeyCache {
     library: Option<Shortcut>,
     replay: Option<Shortcut>,
     escape: Option<Shortcut>,
+    dictation: dictation_options::HotkeyMap,
 }
 
 pub(crate) fn sync_hotkeys(app: &tauri::AppHandle) -> HotkeyCache {
@@ -101,6 +108,7 @@ pub(crate) fn sync_hotkeys(app: &tauri::AppHandle) -> HotkeyCache {
         }
     };
     let escape = shortcuts::parse("Escape").ok();
+    let dictation = dictation_options::hotkey_map(&store);
     let next = HotkeyCache {
         generation,
         voice,
@@ -109,13 +117,222 @@ pub(crate) fn sync_hotkeys(app: &tauri::AppHandle) -> HotkeyCache {
         library,
         replay,
         escape,
+        dictation,
     };
     if let Some(lock) = app.try_state::<RwLock<HotkeyCache>>() {
         if let Ok(mut guard) = lock.write() {
             *guard = next;
         }
     }
+    windows_capture_keys::sync_routes(app, &configured_hotkeys(&next));
     next
+}
+
+pub(crate) fn is_configured_hotkey(app: &tauri::AppHandle, key: Shortcut) -> bool {
+    configured_hotkeys(&sync_hotkeys(app)).contains(&key)
+}
+
+pub(crate) fn dispatch_shortcut_released(app: &tauri::AppHandle, released: Shortcut) {
+    let current_gen = storage::hotkey_config_generation();
+    let cached = app
+        .try_state::<RwLock<HotkeyCache>>()
+        .and_then(|lock| lock.read().ok().map(|g| *g))
+        .filter(|c| c.generation == current_gen)
+        .unwrap_or_else(|| sync_hotkeys(app));
+    if cached.dictation.hold == Some(released) {
+        engine::hold_released(app);
+    }
+}
+
+pub(crate) fn dispatch_shortcut_pressed(
+    app: &tauri::AppHandle,
+    pressed: Shortcut,
+    print_trace_id: Option<u64>,
+) {
+    let _boost = ThreadBoost::enter();
+    let current_gen = storage::hotkey_config_generation();
+    let cached = app
+        .try_state::<RwLock<HotkeyCache>>()
+        .and_then(|lock| lock.read().ok().map(|g| *g))
+        .filter(|c| c.generation == current_gen)
+        .unwrap_or_else(|| sync_hotkeys(app));
+    let extra = cached.dictation;
+    let mode = if extra.hold == Some(pressed) {
+        Some(dictation_options::TakeMode::Hold)
+    } else if extra.send == Some(pressed) {
+        Some(dictation_options::TakeMode::Send)
+    } else if extra.edit == Some(pressed) {
+        Some(dictation_options::TakeMode::Edit)
+    } else {
+        None
+    };
+    if let Some(mode) = mode {
+        match engine::toggle_dictation_as(app, mode) {
+            Ok(true) => {
+                let _ = show_recorder(app.clone());
+            }
+            Ok(false) => {}
+            Err(e) => {
+                app.state::<engine::Engine>()
+                    .recorder
+                    .change(|s| s.error = e);
+                let _ = show_recorder(app.clone());
+            }
+        }
+        return;
+    }
+    if extra.paste_last == Some(pressed) {
+        delivery::paste_last(app);
+        return;
+    }
+    if extra.copy_last == Some(pressed) {
+        if let Err(error) = delivery::copy_last(app) {
+            let _ = app.state::<Store>().event(&error);
+        }
+        return;
+    }
+    if cached.voice == Some(pressed) {
+        match engine::toggle_dictation(app) {
+            Ok(true) => {
+                let _ = show_recorder(app.clone());
+            }
+            Ok(false) => {}
+            Err(e) => {
+                // Show why nothing started instead of failing silently.
+                app.state::<engine::Engine>()
+                    .recorder
+                    .change(|s| s.error = e);
+                let _ = show_recorder(app.clone());
+            }
+        }
+        return;
+    }
+    if cached.escape == Some(pressed)
+        && (app.state::<screen::Screen>().busy()
+            || app.state::<capture_session::ImageCapture>().screen.busy())
+    {
+        if let Err(error) = screen::escape(app) {
+            screen::report_error(app, error);
+        }
+        return;
+    }
+    if cached.image == Some(pressed) {
+        let entered = std::time::Instant::now();
+        let result = match print_trace_id {
+            Some(id) => screen::select_image_with_trace(app, Some(id)),
+            None => screen::select_image(app),
+        };
+        if let Err(error) = result {
+            screen::report_image_error(app, error);
+        }
+        if print_trace_id.is_none()
+            && pressed.key == tauri_plugin_global_shortcut::Code::PrintScreen
+        {
+            let _ = app.state::<Store>().event(&format!(
+                "Impr Pant: ruta global de Windows, select_image respondió a {} ms",
+                entered.elapsed().as_millis()
+            ));
+        }
+        return;
+    }
+    if cached.video == Some(pressed) {
+        if let Err(error) = screen::toggle(app) {
+            screen::report_error(app, error);
+        }
+        return;
+    }
+    if cached.library == Some(pressed) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = library::library_toggle(app).await;
+        });
+        return;
+    }
+    if cached.replay == Some(pressed) {
+        if let Err(error) = replay::save(app) {
+            replay::report_error(app, error);
+        }
+    }
+}
+
+/// Every global shortcut the user configured, in dispatch order.
+fn configured_hotkeys(cache: &HotkeyCache) -> Vec<Shortcut> {
+    let extra = cache.dictation;
+    [cache.voice, cache.video, cache.image, cache.library, cache.replay,
+        extra.hold, extra.send, extra.edit, extra.paste_last, extra.copy_last]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+/// Pause before retry `attempt` (0-based) of a shortcut that failed to register:
+/// 2 s, 4 s, 8 s… up to one minute, and no retry after `HOTKEY_RETRY_ATTEMPTS`.
+const HOTKEY_RETRY_ATTEMPTS: u32 = 40;
+fn hotkey_retry_delay(attempt: u32) -> Option<std::time::Duration> {
+    (attempt < HOTKEY_RETRY_ATTEMPTS)
+        .then(|| std::time::Duration::from_secs((2u64 << attempt.min(5)).min(60)))
+}
+#[cfg(test)]
+mod hotkey_retry_tests {
+    use super::*;
+    #[test]
+    fn failed_shortcuts_are_retried_with_a_bounded_backoff() {
+        let delays: Vec<u64> = (0..8).map(|a| hotkey_retry_delay(a).unwrap().as_secs()).collect();
+        assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60, 60]);
+        assert!(hotkey_retry_delay(HOTKEY_RETRY_ATTEMPTS).is_none());
+        let total: u64 = (0..HOTKEY_RETRY_ATTEMPTS).filter_map(hotkey_retry_delay).map(|d| d.as_secs()).sum();
+        assert!(total <= 45 * 60, "gives up within the first hour ({total} s)");
+    }
+    #[test]
+    fn every_configured_shortcut_is_watched() {
+        let key = |s: &str| shortcuts::parse(s).ok();
+        let cache = HotkeyCache {
+            voice: key("Alt+Space"),
+            library: key("Alt+C"),
+            dictation: dictation_options::HotkeyMap { hold: key("F8"), ..Default::default() },
+            ..Default::default()
+        };
+        assert_eq!(configured_hotkeys(&cache).len(), 3);
+        assert!(configured_hotkeys(&HotkeyCache::default()).is_empty());
+    }
+}
+/// A shortcut another program (or a Whispera instance still exiting) held at startup used
+/// to stay dead until the next restart: Alt+C or the dictation key "sometimes" did nothing.
+/// Retries in the background, sleeping between tries; the thread ends once all are live.
+fn retry_missing_hotkeys(app: &tauri::AppHandle) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("whispera-hotkey-retry".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut attempt = 0;
+            loop {
+                let missing: Vec<Shortcut> = configured_hotkeys(&sync_hotkeys(&app))
+                    .into_iter()
+                    // Hook-managed shortcuts (bare PrintScreen, Copilot, IntlBackslash) do not use RegisterHotKey.
+                    .filter(|key| !shortcuts::is_hook_managed(*key))
+                    .filter(|key| !app.global_shortcut().is_registered(*key))
+                    .collect();
+                if missing.is_empty() {
+                    return;
+                }
+                let Some(delay) = hotkey_retry_delay(attempt) else {
+                    let _ = app.state::<Store>().event("Atajos globales: siguen ocupados por otra aplicación. Elegí otro atajo en Configuración.");
+                    return;
+                };
+                attempt += 1;
+                std::thread::sleep(delay);
+                // Never fight the shortcut recorder, which unregisters keys on purpose.
+                if app.state::<shortcuts::Capture>().active.load(Ordering::SeqCst) {
+                    continue;
+                }
+                for key in missing {
+                    if !app.global_shortcut().is_registered(key) && app.global_shortcut().register(key).is_ok() {
+                        let _ = app.state::<Store>().event(&format!("Atajo global recuperado: {key}"));
+                    }
+                }
+            }
+        });
 }
 
 #[tauri::command]
@@ -249,7 +466,43 @@ async fn delete_stt_profile_key(
     profile_id: String,
 ) -> Result<(), String> {
     settings_window(&window)?;
-    tauri::async_runtime::spawn_blocking(move || stt_providers::delete_key(&profile_id))
+    // Removing the first key promotes the next one, so the profile keeps working.
+    tauri::async_runtime::spawn_blocking(move || key_pool::remove(&profile_id, 1))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn stt_key_slots(
+    window: tauri::WebviewWindow,
+    profile_id: String,
+) -> Result<Vec<key_pool::KeySlot>, String> {
+    settings_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        stt_providers::validate_profile_id(&profile_id)?;
+        Ok(key_pool::status(&profile_id))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn add_stt_key(
+    window: tauri::WebviewWindow,
+    profile_id: String,
+    key: String,
+) -> Result<u8, String> {
+    settings_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || key_pool::add(&profile_id, &key))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn remove_stt_key(
+    window: tauri::WebviewWindow,
+    profile_id: String,
+    slot: u8,
+) -> Result<(), String> {
+    settings_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || key_pool::remove(&profile_id, slot))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -332,12 +585,14 @@ async fn save_settings(
         {
             return Err("El atajo de dictado debe ser distinto de los de video y captura".into());
         }
+        dictation_options::ensure_free(&app, &[dictation])?;
         // A download in flight writes into the folder chosen when it started.
         if old.models_dir.trim() != settings.models_dir.trim() && local_asr::install_busy() {
             return Err("Esperá a que termine la descarga del modelo para cambiar la carpeta de modelos".into());
         }
         shortcuts::update(&app, &old.hotkey, &settings.hotkey)?;
         store.put("settings", &settings)?;
+        let _ = tauri::Emitter::emit_to(&app, "recorder", "settings-changed", ());
         // A removed profile's key must not survive for a future profile that reuses its id.
         stt_providers::forget_removed_profile_keys(&old.stt_profiles, &settings.stt_profiles);
         local_asr::set_custom_models_dir(&settings.models_dir);
@@ -345,7 +600,18 @@ async fn save_settings(
         health::set_watchdog(&app, settings.watchdog);
         memory_guard::set_low_memory_mode(settings.low_memory_mode);
         sync_hotkeys(&app);
-        local_asr::preload(&settings);
+        // Never speculatively load a ~600 MB local model just because Settings saved
+        // (dictation already preloads in parallel on shortcut press in `engine.rs`).
+        // If the user switched away from local mode, changed the local model, or enabled
+        // Light mode, drop any idle loaded model immediately instead of pinning RAM.
+        let model_changed = old.transcription_engine != settings.transcription_engine
+            || old.local_model != settings.local_model;
+        if settings.transcription_engine != "local"
+            || model_changed
+            || (settings.low_memory_mode && !old.low_memory_mode)
+        {
+            let _ = local_asr::release_if_idle();
+        }
         Ok(())
     })
     .await
@@ -420,11 +686,10 @@ async fn transcribe_file(
     store.event("Transcripcion de archivo iniciada")?;
     let source = std::path::PathBuf::from(&path);
     let binary = screen::ffmpeg(&app).ok();
-    let compact = tauri::async_runtime::spawn_blocking(move || compact_audio(binary.as_deref(), &source))
-        .await
-        .map_err(|e| e.to_string())??;
-    let upload = compact.as_ref().map(|c| c.0.join("audio.ogg")).unwrap_or_else(|| path.clone().into());
-    match groq::transcribe(&upload, &settings, &rules).await {
+    // Any length and any container: split into parts with fallbacks (file_transcribe.rs).
+    let result =
+        file_transcribe::transcribe(&app, window.label(), binary, source, settings.clone(), rules).await;
+    match result {
         Ok(text) => {
             store.append(&text)?;
             store.event("Transcripcion guardada en historial")?;
@@ -438,37 +703,6 @@ async fn transcribe_file(
             Err(e)
         }
     }
-}
-struct Scratch(std::path::PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-}
-// Groq accepts 25 MB and a few containers. Long recordings or video files are
-// converted to 16 kHz mono Opus (~100 minutes per 24 MB); the original is untouched.
-fn compact_audio(binary: Option<&std::path::Path>, source: &std::path::Path) -> Result<Option<Scratch>, String> {
-    let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let size = std::fs::metadata(source).map_err(|_| "No se pudo abrir el audio")?.len();
-    let supported = ["wav", "mp3", "m4a", "ogg", "webm", "flac", "mp4", "mpeg", "mpga"].contains(&extension.as_str());
-    if supported && size <= 24_000_000 { return Ok(None); }
-    let binary = binary.ok_or("Falta el motor de audio para convertir este archivo")?;
-    let scratch = Scratch(std::env::temp_dir().join(format!("whispera-import-{}", uuid::Uuid::new_v4())));
-    std::fs::create_dir(&scratch.0).map_err(|e| e.to_string())?;
-    let output = scratch.0.join("audio.ogg");
-    let status = screen::command(binary)
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(source)
-        .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k", "-application", "voip"])
-        .arg(&output)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !status.success() || !output.is_file() {
-        return Err("No se pudo leer el audio de ese archivo".into());
-    }
-    if std::fs::metadata(&output).map_err(|e| e.to_string())?.len() > 24_000_000 {
-        return Err("El audio dura demasiado para un solo envío (más de ~2 horas). Dividilo en partes.".into());
-    }
-    Ok(Some(scratch))
 }
 #[tauri::command]
 fn import_legacy(window: tauri::WebviewWindow, path: String, store: State<Store>) -> Result<String, String> {
@@ -733,8 +967,16 @@ fn schedule_working_set_trim(app: tauri::AppHandle) {
         .await;
     });
 }
-/// Applies native Windows 11 Acrylic translucency and rounded corners to the
-/// frameless Settings window so the dark theme sits over a soft frosted glass backdrop.
+/// Applies native Windows 11 Mica translucency and rounded corners to the
+/// frameless Settings window so the desktop wallpaper shows softly through
+/// the UI surfaces (matching Syka Code's `mica` backdrop).
+///
+/// NOTE: Do NOT call `DwmExtendFrameIntoClientArea(-1)` here: Tauri/tao keeps
+/// `WS_CAPTION | WS_SYSMENU` on undecorated windows for snap/shadow support, and
+/// extending the frame causes DWM to paint classic Win32 caption buttons on top
+/// of the custom title bar. `window-vibrancy::apply_mica` (Tauri's own Mica
+/// implementation) sets only `DWMWA_USE_IMMERSIVE_DARK_MODE` and
+/// `DWMWA_SYSTEMBACKDROP_TYPE` and relies on `transparent(true)`.
 fn apply_settings_backdrop(window: &tauri::WebviewWindow) {
     #[cfg(windows)]
     {
@@ -745,7 +987,7 @@ fn apply_settings_backdrop(window: &tauri::WebviewWindow) {
                 use windows::Win32::{
                     Foundation::HWND,
                     Graphics::Dwm::{
-                        DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
+                        DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
                         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
                     },
                 };
@@ -757,12 +999,12 @@ fn apply_settings_backdrop(window: &tauri::WebviewWindow) {
                     (&dark as *const u32).cast(),
                     4,
                 );
-                // 3 = DWMSBT_TRANSIENTWINDOW (Acrylic translucent blur)
-                let acrylic = 3u32;
+                // 2 = DWMSBT_MAINWINDOW (Windows 11 Mica material).
+                let mica = DWMSBT_MAINWINDOW.0 as u32;
                 let _ = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_SYSTEMBACKDROP_TYPE,
-                    (&acrylic as *const u32).cast(),
+                    (&mica as *const u32).cast(),
                     4,
                 );
                 // 2 = DWMWCP_ROUND
@@ -1026,7 +1268,7 @@ fn build_settings_window(app: &tauri::AppHandle, view: Option<&str>) -> Result<t
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
-    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/cristal/64x64.png")) {
+    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/perro/64x64.png")) {
         let _ = window.set_icon(icon);
     }
     let geometry = *SETTINGS_GEOMETRY.lock().unwrap_or_else(|e| e.into_inner());
@@ -1166,63 +1408,21 @@ fn main() {
                     {
                         return;
                     }
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Released {
+                        // Only hold to talk reacts to releasing its key.
+                        let app = app.clone();
+                        let released = *shortcut;
+                        tauri::async_runtime::spawn_blocking(move || {
+                            dispatch_shortcut_released(&app, released);
+                        });
+                        return;
+                    }
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         // Dispatch off the main thread immediately: 0 SQLite reads on hot path.
                         let app = app.clone();
                         let pressed = *shortcut;
                         tauri::async_runtime::spawn_blocking(move || {
-                            let _boost = ThreadBoost::enter();
-                            let current_gen = storage::hotkey_config_generation();
-                            let cached = app
-                                .try_state::<RwLock<HotkeyCache>>()
-                                .and_then(|lock| lock.read().ok().map(|g| *g))
-                                .filter(|c| c.generation == current_gen)
-                                .unwrap_or_else(|| sync_hotkeys(&app));
-                            if cached.voice == Some(pressed) {
-                                match engine::toggle_dictation(&app) {
-                                    Ok(true) => { let _ = show_recorder(app); }
-                                    Ok(false) => {}
-                                    Err(e) => {
-                                        // Show why nothing started instead of failing silently.
-                                        app.state::<engine::Engine>().recorder.change(|s| s.error = e);
-                                        let _ = show_recorder(app);
-                                    }
-                                }
-                                return;
-                            }
-                            if cached.escape == Some(pressed)
-                                && (app.state::<screen::Screen>().busy() || app.state::<capture_session::ImageCapture>().screen.busy())
-                            {
-                                if let Err(error) = screen::escape(&app) {
-                                    screen::report_error(&app, error);
-                                }
-                                return;
-                            }
-                            if cached.image == Some(pressed) {
-                                let entered = std::time::Instant::now();
-                                if let Err(error) = screen::select_image(&app) {
-                                    screen::report_image_error(&app, error);
-                                }
-                                if pressed.key == tauri_plugin_global_shortcut::Code::PrintScreen {
-                                    let _ = app.state::<Store>().event(&format!("Impr Pant: ruta global de Windows, select_image respondió a {} ms", entered.elapsed().as_millis()));
-                                }
-                                return;
-                            }
-                            if cached.video == Some(pressed) {
-                                if let Err(error) = screen::toggle(&app) {
-                                    screen::report_error(&app, error);
-                                }
-                                return;
-                            }
-                            if cached.library == Some(pressed) {
-                                tauri::async_runtime::spawn(async move { let _ = library::library_toggle(app).await; });
-                                return;
-                            }
-                            if cached.replay == Some(pressed) {
-                                if let Err(error) = replay::save(&app) {
-                                    replay::report_error(&app, error);
-                                }
-                            }
+                            dispatch_shortcut_pressed(&app, pressed, None);
                         });
                     }
                 })
@@ -1238,7 +1438,7 @@ fn main() {
             // Set the live window and tray icons explicitly as well as the EXE resource.
             // Windows can otherwise keep the previous icon when the app is upgraded in place.
             if let Some(window) = app.get_webview_window("main") {
-                window.set_icon(tauri::image::Image::from_bytes(include_bytes!("../icons/cristal/64x64.png"))?)?;
+                window.set_icon(tauri::image::Image::from_bytes(include_bytes!("../icons/perro/64x64.png"))?)?;
                 apply_settings_backdrop(&window);
                 memory_guard::watch_renderer(&window);
             }
@@ -1316,7 +1516,9 @@ fn main() {
                 let _ = app.state::<Store>().event(&e);
             }
             replay::initialize(app.handle());
+            dictation_options::register_saved(app.handle());
             sync_hotkeys(app.handle());
+            retry_missing_hotkeys(app.handle());
             windows_capture_keys::start(app.handle());
             // Creating the dictation window takes about a second (a new WebView2);
             // do it hidden after startup instead of on the first shortcut press, unless
@@ -1335,7 +1537,7 @@ fn main() {
             }
             app.manage(tray::TrayMenu::default());
             tauri::tray::TrayIconBuilder::new()
-                .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/cristal/32x32.png"))?)
+                .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/perro/32x32.png"))?)
                 .tooltip("Whispera")
                 // Whispera draws its own menu next to the cursor on either click.
                 .on_tray_icon_event(|tray, event| {
@@ -1479,10 +1681,18 @@ fn main() {
             stt_profile_statuses,
             save_stt_profile_key,
             delete_stt_profile_key,
+            stt_key_slots,
+            add_stt_key,
+            remove_stt_key,
             test_stt_profile,
             gpu_health_status,
             gpu_health_reset,
             save_settings,
+            dictation_options::dictation_options_get,
+            dictation_options::dictation_options_save,
+            dictation_options::dictation_options_status,
+            dictation_options::dictation_clipboard_recover,
+            dictation_options::dictation_copy_last,
             wallpaper::settings_wallpaper_store,
             read_settings,
             read_history,

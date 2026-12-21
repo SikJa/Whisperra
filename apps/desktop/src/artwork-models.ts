@@ -1,11 +1,17 @@
 import type {Settings} from './client';
+import {PILL_RED} from './dictation-pill-gl';
 
 // Every dictation folder model, in picker order. To add a folder: add it here, to
 // `Settings["dictationArtwork"]` (client.ts) and to `ARTWORKS` (storage.rs), then render it in
 // FloatingRecorder and the Appearance preview. Every model must define `restore` (the type
 // requires it). Its colour is stored in `artworkColors[id]` unless the model needs its own field;
 // an empty value means the model's original look.
-export type ArtworkId = NonNullable<Settings['dictationArtwork']>;
+// 'pill' is listed here until `Settings["dictationArtwork"]` in client.ts includes it;
+// read and write it through `artworkOf` and `artworkPatch`.
+export type ArtworkId = NonNullable<Settings['dictationArtwork']> | 'pill';
+/** Artwork chosen in the settings, including models the shared type does not list yet. */
+export const artworkOf = (settings: Settings): ArtworkId => (settings.dictationArtwork ?? 'original') as ArtworkId;
+export const artworkPatch = (id: ArtworkId): Partial<Settings> => ({dictationArtwork: id as Settings['dictationArtwork']});
 export type ArtworkModel = {
   id: ArtworkId;
   name: string;
@@ -51,6 +57,15 @@ export const artworkModels: readonly ArtworkModel[] = [
     patchColor: (settings, hex) => withArtworkColor(settings, 'realistic', hex),
     restore: {label: 'Restaurar obsidiana y oro', active: settings => !!artworkColor(settings, 'realistic'), patch: settings => withArtworkColor(settings, 'realistic', '')},
   },
+  {
+    id: 'pill', name: 'Píldora en vivo', colorHint: 'Borde, brillo y barras · las letras quedan claras', pattern: false,
+    color: settings => artworkColor(settings, 'pill') || PILL_RED,
+    patchColor: (settings, hex) => withArtworkColor(settings, 'pill', hex.toUpperCase() === PILL_RED ? '' : hex),
+    restore: {label: 'Restaurar rojo sangre', active: settings => !!artworkColor(settings, 'pill'), patch: settings => withArtworkColor(settings, 'pill', '')},
+  },
 ];
+
+/** Order of the model carousel in Inicio and Apariencia. */
+export const pickerArtworks: readonly ArtworkId[] = ['original', 'metallic', 'pill'];
 
 export const artworkModel = (id?: string) => artworkModels.find(model => model.id === id) ?? artworkModels[0];

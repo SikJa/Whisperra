@@ -23,8 +23,13 @@
 .float-actions svg { width: 18px; height: 18px; }
 .float-actions button:disabled { opacity: .4; cursor: default; }
 .float-rig .glass-control:focus-visible, .float-actions button:focus-visible { outline: 2px solid var(--folder-ink); outline-offset: 2px; }
-.float-error { position: absolute; left: 24px; top: 276px; display: flex; align-items: center; gap: 6px; width: 275px; border: 1px solid #ffffff30; background: #201718ed; color: #ffd6d0; padding: 8px 10px; border-radius: 8px; font-size: 11px; text-align: left; }
+.float-error { position: absolute; left: 24px; top: 276px; display: flex; align-items: center; gap: 2px; width: 275px; border: 1px solid #ffffff30; background: #201718ed; color: #ffd6d0; padding: 0 2px 0 0; border-radius: 8px; font-size: 11px; text-align: left; }
 .float-error span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.float-error-open { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 8px 4px 8px 10px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.float-error-open svg { flex: none; }
+.float-error-close { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; cursor: pointer; opacity: .75; transition: opacity 120ms ease, background-color 120ms ease; }
+.float-error-close:hover, .float-error-close:focus-visible { opacity: 1; background: #ffffff14; }
+@media (prefers-reduced-motion: reduce) { .float-error-close { transition: none; } }
 .float-rig .control-tooltip { display: none; }
 .float-cancel { position:absolute; left:20px; top:145px; z-index:30; width:280px; padding:12px; border-radius:12px; background:#18151ff2; color:#fff; box-shadow:0 6px 24px #0007; }
 .float-cancel span { display:block; margin-bottom:8px; font-size:13px; }

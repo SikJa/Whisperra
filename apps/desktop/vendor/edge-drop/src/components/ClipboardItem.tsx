@@ -16,7 +16,7 @@
  */
 import { memo, useState, useCallback, useEffect, useMemo, useRef, forwardRef, type ReactNode } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
-import { Download, Pencil, FileCode2, Eye, EyeOff, Shield } from 'lucide-react'
+import { Download, FolderOpen, Eye, EyeOff, Shield } from 'lucide-react'
 import { VideoTile } from './VideoTile'
 import { ProcessingVideo } from './ProcessingVideo'
 import type { ClipboardItemDto } from '../../shared/types'
@@ -25,21 +25,19 @@ import type { DragRequest } from '../../shared/types'
 import { useStore } from '../store/appStore'
 import { useDragOut } from '../hooks/useDragOut'
 import { itemRenderKey } from '../lib/itemSignature'
-import { basename, formatBytes, previewText, relativeTime, formatImageDisplayName } from '../lib/format'
+import { basename, formatBytes, previewText, formatImageDisplayName } from '../lib/format'
 import { getFileKind } from '../lib/fileType'
 import { playButtonClickSound, playToggleSound, playDeleteSound, playCardExpandSound } from '../lib/soundEffects'
-import { CopyIcon, FileKindIcon, FileStackPhoto, PinIcon, PinFillIcon, TrashIcon, MinusIcon, ChevronUpIcon, ChevronLeftIcon, ExpandIcon, ContractIcon, ExternalLinkIcon } from './icons'
+import { CheckIcon, CopyIcon, FileKindIcon, FileStackPhoto, PinIcon, PinFillIcon, TrashIcon, MinusIcon, ChevronUpIcon, ChevronLeftIcon, ExpandIcon, ContractIcon, ExternalLinkIcon } from './icons'
 import { LinkPreviewCard } from './LinkPreviewCard'
 import '../styles/item.css'
 import { tryPaste } from '../lib/tryPaste'
 import { parseColor } from '../lib/colorUtils'
 import { useTranslation, t } from '../i18n'
-import { useRelativeTimeTick } from '../hooks/useRelativeTimeTick'
-
-export const RelativeTime = memo(function RelativeTime({ capturedAt }: { capturedAt: number }) {
-  useRelativeTimeTick()
-  return <span className="meta-time">{relativeTime(capturedAt)}</span>
-})
+const stamp = new Intl.DateTimeFormat('es-AR', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23' })
+function CaptureTime({ capturedAt }: { capturedAt: number }) {
+  return <time className="meta-time">{stamp.format(capturedAt)}</time>
+}
 
 interface Props {
   item: ClipboardItemDto
@@ -69,26 +67,9 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
   const startDrag = useDragOut()
   const [copied, setCopied] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [revealed, setRevealed] = useState(false)
-  const shelfOpen = useStore((s) => s.open)
-  useEffect(() => {
-    if (!shelfOpen) setRevealed(false)
-  }, [shelfOpen])
-  const isSensitive = Boolean(item.sensitive)
-  const toggleCensor = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation()
-    e.preventDefault()
-    e.currentTarget.blur()
-    const next = !item.sensitive
-    setRevealed(false)
-    useStore.setState((s) => ({
-      items: s.items.map((it) => (it.id === item.id ? { ...it, sensitive: next, secretLabel: next ? (it.secretLabel || 'Censurado') : it.secretLabel } : it))
-    }))
-    if ((window as any).__TAURI_INTERNALS__) {
-      void (window as any).__TAURI_INTERNALS__.invoke('library_action', { action: 'censor', id: item.id, value: next }).catch(console.error)
-    }
-  }, [item.id, item.sensitive])
-  const canSaveImage = !!(window as any).__TAURI_INTERNALS__ && (item.data.kind === 'image' ||
+  const {isSensitive, toggleCensor, revealed, setRevealed, unveiling} = useCensor(item)
+  const isVideo = item.data.kind === 'files' && item.data.paths.length === 1 && /\.(mp4|webm|mov|mkv|avi)$/i.test(item.data.paths[0])
+  const canSaveImage = !!(window as any).__TAURI_INTERNALS__ && (isVideo || item.data.kind === 'image' ||
     (item.data.kind === 'files' && item.data.paths.length === 1 && getFileKind(item.data.paths[0]).kind === 'image'))
   const onSaveImage = async (e: React.MouseEvent) => {
     e.stopPropagation()
@@ -98,9 +79,9 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
     setSaving(true)
     try {
       const destination = await (window as any).__TAURI_INTERNALS__.invoke('library_media_save', { id: item.id })
-      if (destination) useStore.getState().pushToast({ id: `save-${item.id}-${Date.now()}`, message: 'Imagen guardada', tone: 'info' })
+      if (destination) useStore.getState().pushToast({ id: `save-${item.id}-${Date.now()}`, message: isVideo ? 'Video guardado' : 'Imagen guardada', tone: 'info' })
     } catch {
-      useStore.getState().pushToast({ id: `save-${item.id}-${Date.now()}`, message: 'No se pudo guardar la imagen. Revisá la carpeta de destino y volvé a intentar.', tone: 'error' })
+      useStore.getState().pushToast({ id: `save-${item.id}-${Date.now()}`, message: isVideo ? 'No se pudo guardar el video. Revisá la carpeta de destino y volvé a intentar.' : 'No se pudo guardar la imagen. Revisá la carpeta de destino y volvé a intentar.', tone: 'error' })
     } finally {
       useStore.setState({ nativeDialogOpen: false })
       setSaving(false)
@@ -323,7 +304,7 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
         />
       )}
       <div
-        className={`item-main${isPreviewing ? ' force-actions previewing' : ''}`}
+        className={`item-main${isVideo ? ' is-video' : ''}${isPreviewing ? ' force-actions previewing' : ''}`}
         data-id={item.id}
         draggable={!nativePointerDrag && !isPreviewing && (!isBundle || !expanded)}
         onPointerDown={handlePointerDown}
@@ -360,7 +341,7 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
         onClick={handleCardClick}
       >
         <div className="body">
-          <div className="item-content">
+          <div className="item-content" data-unveiling={unveiling || undefined}>
             {isSensitive && !revealed ? (
               <div className="censored-preview">
                 <span className="censored-badge">
@@ -392,20 +373,7 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
           </div>
           {(!isBundle || !expanded) && (
             <div className="item-footer">
-              <div className="meta">
-                <KindBadge item={item} />
-                <ItemDetails item={item} />
-                {item.hitCount > 1 && (
-                  <>
-                    <span>·</span>
-                    <span className="meta-hit-count" title={t('item.copiedTimes', { count: item.hitCount })}>
-                      ×{item.hitCount}
-                    </span>
-                  </>
-                )}
-                {copied && <span className="meta-copied">· {t('item.copied')}</span>}
-              </div>
-              <RelativeTime capturedAt={item.capturedAt} />
+              <CaptureTime capturedAt={item.capturedAt} />
             </div>
           )}
         </div>
@@ -415,15 +383,13 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
           onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
           style={{ display: isBundle && expanded ? 'none' : undefined }}
         >
-          {(window as any).__TAURI_INTERNALS__ && (item.data.kind === 'image' || item.data.kind === 'image-collection' || (item.data.kind === 'files' && item.data.paths.some(path => /\.(png|jpe?g|webp)$/i.test(path)))) && <>
-            <button className="act" title="Editar imagen" onClick={() => void (window as any).__TAURI_INTERNALS__.invoke('library_media_open',{id:item.id,mode:'canvas'}).catch(console.error)}><Pencil size={14}/></button>
-          </>}
+
           {(window as any).__TAURI_INTERNALS__ && item.data.kind === 'files' && item.data.paths.some(path => /\.mp4$/i.test(path)) && <button className="act" title="Copiar ruta del video" aria-label="Copiar ruta del video" onClick={() => {
             void (window as any).__TAURI_INTERNALS__.invoke('library_action', { action:'copy-path', id:item.id, value:null }).then(() => {
               useStore.getState().pushToast({id:crypto.randomUUID(),message:'Ruta copiada',tone:'info'});
             }).catch((error:unknown) => useStore.getState().pushToast({id:crypto.randomUUID(),message:String(error),tone:'error'}));
-          }}><FileCode2 size={14}/></button>}
-          {canSaveImage && <button type="button" className="act" title="Guardar imagen como…" aria-label="Guardar imagen" aria-busy={saving} disabled={saving} onClick={onSaveImage}><Download size={14}/></button>}
+          }}><FolderOpen size={14}/></button>}
+          {canSaveImage && <button type="button" className="act" title={isVideo ? "Guardar video como…" : "Guardar imagen como…"} aria-label={isVideo ? "Guardar video" : "Guardar imagen"} aria-busy={saving} disabled={saving} onClick={onSaveImage}><Download size={14}/></button>}
           <button
             className={`act${item.pinned ? ' active' : ''}`}
             title={item.pinned ? t('item.unpin') : t('item.pin')}
@@ -438,7 +404,7 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
             {item.pinned ? <PinFillIcon /> : <PinIcon />}
           </button>
           <button
-            className={`act${isPreviewing ? ' preview-contract active' : ' preview-expand'}`}
+            disabled={isSensitive} className={`act${isPreviewing ? ' preview-contract active' : ' preview-expand'}`}
             title={isPreviewing ? t('header.close') : t('item.expand')}
             onClick={(e) => {
               e.stopPropagation()
@@ -469,8 +435,13 @@ const ClipboardItemBase = forwardRef<HTMLDivElement, Props>(({ item }, ref) => {
               e.currentTarget.blur()
               onCopy(e)
             }}
+            data-copied={copied || undefined}
+            aria-label={copied ? 'Copiado' : t('item.copy')}
           >
-            <CopyIcon />
+            <span className="act-swap" aria-hidden="true">
+              <CopyIcon className="act-swap-from" />
+              <CheckIcon className="act-swap-to" />
+            </span>
           </button>
           {item.data.kind === 'text' && item.data.isUrl && (
             <button
@@ -689,6 +660,7 @@ function HorizontalBundleExpanded({
   onRemove: () => void
   onDragStart: (e: React.DragEvent, req: DragRequest) => void
 }) {
+  const {isSensitive, toggleCensor} = useCensor(item)
   const { t } = useTranslation()
   const isImageCollection = item.data.kind === 'image-collection'
   const isFiles = item.data.kind === 'files'
@@ -1211,101 +1183,6 @@ function Preview({ item }: { item: ClipboardItemDto }) {
 /* Kind badge                                                          */
 /* ------------------------------------------------------------------ */
 
-function KindBadge({ item }: { item: ClipboardItemDto }) {
-  switch (item.data.kind) {
-    case 'text':
-      if (item.data.isUrl)
-        return <span className="kind-badge url">{t('filters.links').toLowerCase()}</span>
-      if (item.data.isColor || parseColor(item.data.text))
-        return <span className="kind-badge color">color</span>
-      return <span className="kind-badge">{t('filters.text').toLowerCase()}</span>
-    case 'image':
-      return (
-        <span className="kind-badge">
-          {t('filters.images').toLowerCase().slice(0, -1) || t('filters.images').toLowerCase()}
-        </span>
-      )
-    case 'image-collection':
-      return (
-        <span className="kind-badge">
-          {item.data.images.length} {t('filters.images').toLowerCase()}
-        </span>
-      )
-    case 'files': {
-      const firstPath = item.data.paths[0]
-      const entry = item.data.entries?.[0]
-      const info = getFileKind(firstPath, entry?.isDirectory)
-      const count = item.data.paths.length
-      const isImage = count === 1 && !entry?.isDirectory && (entry?.isImage || info.kind === 'image')
-      if (isImage) {
-        return (
-          <span className="kind-badge">
-            {t('filters.images').toLowerCase().slice(0, -1) || t('filters.images').toLowerCase()}
-          </span>
-        )
-      }
-      const label = count > 1 ? `${count} ${t('filters.files').toLowerCase()}` : info.label.toLowerCase()
-      return (
-        <span className="kind-badge" style={{ color: count > 1 ? undefined : info.color }}>
-          {label}
-        </span>
-      )
-    }
-  }
-}
-
-function ItemDetails({ item }: { item: ClipboardItemDto }) {
-  switch (item.data.kind) {
-    case 'text': {
-      if (item.data.isUrl) {
-        let domain = ''
-        try {
-          const urlStr = item.data.text.startsWith('http://') || item.data.text.startsWith('https://')
-            ? item.data.text
-            : `https://${item.data.text}`
-          domain = new URL(urlStr).hostname.replace(/^www\./, '')
-        } catch {}
-        if (domain) {
-          return <span className="meta-detail">· {domain}</span>
-        }
-        return null
-      }
-
-      const colorInfo = parseColor(item.data.text)
-      if (item.data.isColor || colorInfo) {
-        return null
-      }
-
-      return null
-    }
-
-    case 'image': {
-      const dims = item.data.width && item.data.height ? `${item.data.width}×${item.data.height}` : ''
-      const size = item.data.bytes ? formatBytes(item.data.bytes) : ''
-      return (
-        <>
-          {dims && <span className="meta-detail">· {dims}</span>}
-          {size && <span className="meta-detail">· {size}</span>}
-        </>
-      )
-    }
-
-    case 'image-collection': {
-      const totalBytes = item.data.images?.reduce((acc, img) => acc + (img.bytes || 0), 0) || 0
-      return totalBytes > 0 ? <span className="meta-detail">· {formatBytes(totalBytes)}</span> : null
-    }
-
-    case 'files': {
-      const entries = item.data.entries
-      const totalBytes = entries?.reduce((acc, e) => acc + (e.size || 0), 0) || 0
-      return totalBytes > 0 ? <span className="meta-detail">· {formatBytes(totalBytes)}</span> : null
-    }
-
-    default:
-      return null
-  }
-}
-
 /**
  * Memo comparator backed by a value-based render key: every `state:items`
  * push recreates all DTO objects, so shallow identity compare would re-render
@@ -1324,7 +1201,52 @@ export const ClipboardItemCard = memo(
       prev.pinned === next.pinned &&
       prev.hitCount === next.hitCount &&
       prev.capturedAt === next.capturedAt &&
+      prev.sensitive === next.sensitive &&
+      prev.secretLabel === next.secretLabel &&
       itemRenderKey(prev) === itemRenderKey(next)
     )
   }
 )
+
+function useCensor(item: ClipboardItemDto) {
+  const [revealed, setRevealedState] = useState(false)
+  const [unveiling, setUnveiling] = useState(false)
+  const unveilTimer = useRef<number | undefined>(undefined)
+  const unveil = useCallback(() => {
+    window.clearTimeout(unveilTimer.current)
+    setUnveiling(true)
+    unveilTimer.current = window.setTimeout(() => setUnveiling(false), 360)
+  }, [])
+  useEffect(() => () => window.clearTimeout(unveilTimer.current), [])
+  const setRevealed = useCallback((value: boolean) => {
+    if (value) unveil()
+    setRevealedState(value)
+  }, [unveil])
+  const shelfOpen = useStore((s) => s.open)
+  useEffect(() => {
+    if (!shelfOpen) setRevealedState(false)
+  }, [shelfOpen])
+  const isSensitive = Boolean(item.sensitive)
+  const toggleCensor = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    e.preventDefault()
+    e.currentTarget.blur()
+    const next = !item.sensitive
+    const prevLabel = item.secretLabel
+    setRevealedState(false)
+    if (!next) unveil()
+    const write = (sensitive: boolean, secretLabel: string | undefined) => useStore.setState((s) => ({
+      items: s.items.map((it) => (it.id === item.id ? { ...it, sensitive, secretLabel } : it))
+    }))
+    // Optimistic: flip the card now, roll back only if the native call fails.
+    write(next, next ? (prevLabel || 'Censurado') : prevLabel)
+    const tauri = (window as any).__TAURI_INTERNALS__
+    if (tauri) {
+      Promise.resolve(tauri.invoke('library_action', { action: 'censor', id: item.id, value: next })).catch((err: unknown) => {
+        console.error(err)
+        write(!next, prevLabel)
+      })
+    }
+  }, [item.id, item.sensitive, item.secretLabel, unveil])
+  return {revealed, setRevealed, isSensitive, toggleCensor, unveiling}
+}

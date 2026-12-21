@@ -97,11 +97,11 @@ export default function ArchDock({
   let d: string;
 
   if (edge === 'bottom') {
-    W = Math.max(bw, tw + 44);
+    W = Math.max(bw, tw + 64);
     H = th + bh;
     const x0 = (W - tw) / 2;
     const x1 = x0 + tw;
-    const rTop = 13, rFillet = 12, rBot = 14;
+    const rTop = 13, rFillet = 16, rBot = 14;
     d = [
       `M ${x0 + rTop} ${p}`,
       `L ${x1 - rTop} ${p}`,
@@ -124,11 +124,11 @@ export default function ArchDock({
     ].join(' ');
   } else if (edge === 'top') {
     // Horizontal mirrored vertically: tools bar on top (0..bh), arch hanging DOWN (bh..H)
-    W = Math.max(bw, tw + 44);
+    W = Math.max(bw, tw + 64);
     H = bh + th;
     const x0 = (W - tw) / 2;
     const x1 = x0 + tw;
-    const rMain = 14, rFillet = 12, rArch = 13;
+    const rMain = 14, rFillet = 16, rArch = 13;
     d = [
       `M ${rMain} ${p}`,
       `L ${W - rMain} ${p}`,
@@ -152,10 +152,10 @@ export default function ArchDock({
   } else if (edge === 'left') {
     // Vertical: tools bar on left (0..bw), ear protruding RIGHT (bw..W)
     W = bw + tw;
-    H = Math.max(bh, th + 48);
+    H = Math.max(bh, th + 64);
     const y0 = (H - th) / 2;
     const y1 = y0 + th;
-    const rSide = 12, rFillet = 11, rMain = 14;
+    const rSide = 12, rFillet = 15, rMain = 14;
     d = [
       `M ${rMain} ${p}`,
       `L ${bw - rMain} ${p}`,
@@ -179,10 +179,10 @@ export default function ArchDock({
   } else {
     // edge === 'right' — Vertical mirrored horizontally: ear protruding LEFT (0..tw), tools bar on right (tw..W)
     W = tw + bw;
-    H = Math.max(bh, th + 48);
+    H = Math.max(bh, th + 64);
     const y0 = (H - th) / 2;
     const y1 = y0 + th;
-    const rSide = 12, rFillet = 11, rMain = 14;
+    const rSide = 12, rFillet = 15, rMain = 14;
     d = [
       `M ${tw + rMain} ${p}`,
       `L ${W - rMain} ${p}`,
@@ -204,6 +204,8 @@ export default function ArchDock({
       'Z',
     ].join(' ');
   }
+
+  d = circularCorners(d);
 
   const archPosStyle: CSSProperties =
     edge === 'bottom'
@@ -273,4 +275,32 @@ export default function ArchDock({
       </div>
     </div>
   );
+}
+
+/**
+ * Turns every `Q` corner of the silhouette into a true circular arc. Quadratic
+ * corners pinch where the tab meets the bar; arcs keep one constant radius so the
+ * joints read as a single smooth shape.
+ */
+function circularCorners(path: string): string {
+  const tokens = path.trim().split(/\s+/);
+  const out: string[] = [];
+  let x = 0, y = 0;
+  for (let i = 0; i < tokens.length; ) {
+    const command = tokens[i++];
+    if (command === 'M' || command === 'L') {
+      x = Number(tokens[i++]); y = Number(tokens[i++]);
+      out.push(command, String(x), String(y));
+    } else if (command === 'Q') {
+      const cx = Number(tokens[i++]), cy = Number(tokens[i++]);
+      const nx = Number(tokens[i++]), ny = Number(tokens[i++]);
+      const r = Math.min(Math.hypot(cx - x, cy - y), Math.hypot(nx - cx, ny - cy));
+      const sweep = (cx - x) * (ny - cy) - (cy - y) * (nx - cx) > 0 ? 1 : 0;
+      out.push('A', String(r), String(r), '0', '0', String(sweep), String(nx), String(ny));
+      x = nx; y = ny;
+    } else {
+      out.push(command);
+    }
+  }
+  return out.join(' ');
 }

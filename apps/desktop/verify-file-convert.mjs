@@ -49,7 +49,7 @@ try {
     };
   }.toString() + ')();'});
 
-  const nav = page.getByRole('navigation',{name:'Configuración'});
+  const nav = page.getByRole('navigation',{name:'Navegación principal'});
   const entry = nav.getByRole('button',{name:'Convertir archivo',exact:true});
   const workspace = page.getByRole('region',{name:'Conversión de audio o video'});
   const formats = workspace.locator('#convert-format');
@@ -61,11 +61,11 @@ try {
   const screenshot = name => captureFileTool(page,screenshots,name);
 
   await page.goto(base + '/?view=settings',{timeout:90000});
-  await title('Transcripción').waitFor();
+  await title('Whisperra').waitFor();
   assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => entry.name.includes('/src/FileConvert.tsx'))),false);
   await entry.click();
   assert.equal(await entry.getAttribute('aria-current'),'page');
-  assert.equal(await entry.evaluate(element => element.parentElement.previousElementSibling.querySelector('button').getAttribute('aria-label')),'Transcribir archivo');
+  assert.equal(await entry.evaluate(element => element.previousElementSibling.getAttribute('aria-label')),'Transcribir archivo');
   await title('Arrastrá un archivo acá').waitFor();
   await screenshot('01-vacia');
 

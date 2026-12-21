@@ -12,7 +12,8 @@ mod platform {
         UI::{
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-                KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+                KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
+                VK_INSERT, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
             },
             WindowsAndMessaging::{
                 BringWindowToTop, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
@@ -58,12 +59,77 @@ mod platform {
         focus: isize,
         pid: u32,
         field: Option<u64>,
+        /// Browser tab that was in front at capture (UI Automation token).
+        tab: Option<u64>,
     }
     #[cfg(test)]
     impl Target {
         pub(crate) fn fixture(field: u64) -> Self {
-            Self { hwnd: 1, focus: 1, pid: 1, field: Some(field) }
+            Self { hwnd: 1, focus: 1, pid: 1, field: Some(field), tab: None }
         }
+    }
+    impl Target {
+        /// Executable file name of the destination, lowercased.
+        pub fn process_name(&self) -> Option<String> {
+            unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(HWND(self.hwnd as _), Some(&mut pid));
+                if pid != self.pid {
+                    return None;
+                }
+            }
+            crate::app_identity::process_file_name(self.pid)
+        }
+        /// Host of the page the original field belongs to (browsers only).
+        pub fn site(&self) -> Option<String> {
+            self.field.and_then(crate::paste_focus::site)
+        }
+    }
+
+    /// How a verified paste is sent.
+    #[derive(Clone, Copy)]
+    pub struct PasteOptions {
+        pub keys: crate::dictation_options::PasteKeys,
+        /// Paste only over the selection seen when the take started.
+        pub require_selection: bool,
+        /// Count the text in the field first, to verify an insertion afterwards.
+        pub measure: bool,
+    }
+    impl Default for PasteOptions {
+        fn default() -> Self {
+            Self { keys: crate::dictation_options::PasteKeys::CtrlV, require_selection: false, measure: false }
+        }
+    }
+    /// What is known right after the paste keys were sent.
+    #[derive(Clone, Copy, Default)]
+    pub struct Delivered {
+        occurrences_before: Option<usize>,
+    }
+
+    fn key_input(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+        let mut flags = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS::default() };
+        if vk == VK_INSERT {
+            // The navigation Insert key, not numeric keypad 0.
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() },
+            },
+        }
+    }
+    fn chord(keys: crate::dictation_options::PasteKeys) -> Vec<INPUT> {
+        use crate::dictation_options::PasteKeys;
+        let held: &[VIRTUAL_KEY] = match keys {
+            PasteKeys::CtrlV => &[VK_CONTROL, VK_V],
+            PasteKeys::CtrlShiftV => &[VK_CONTROL, VK_SHIFT, VK_V],
+            PasteKeys::ShiftInsert => &[VK_SHIFT, VK_INSERT],
+        };
+        held.iter()
+            .map(|vk| key_input(*vk, false))
+            .chain(held.iter().rev().map(|vk| key_input(*vk, true)))
+            .collect()
     }
     pub fn prefers_video_path(target: Target) -> bool {
         use windows::{core::PWSTR, Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION}}};
@@ -174,6 +240,13 @@ mod platform {
         }
     }
     pub fn capture() -> Option<Target> {
+        capture_with(false)
+    }
+    /// Capture for "edit the selection": also fingerprints the selected text.
+    pub fn capture_for_edit() -> Option<Target> {
+        capture_with(true)
+    }
+    fn capture_with(selection: bool) -> Option<Target> {
         unsafe {
             let hwnd = GetForegroundWindow();
             let mut pid = 0;
@@ -181,7 +254,14 @@ mod platform {
             if thread == 0 || pid == std::process::id() {
                 return None;
             }
-            let tracked = crate::paste_focus::capture(hwnd.0 as isize, pid);
+            let browser = crate::app_identity::process_file_name(pid)
+                .is_some_and(|name| crate::app_identity::is_browser(&name));
+            let captured = crate::paste_focus::capture_context(
+                hwnd.0 as isize,
+                pid,
+                crate::paste_focus::CaptureFlags { browser, selection },
+            );
+            let tracked = captured.field;
             let mut info = GUITHREADINFO {
                 cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
                 ..Default::default()
@@ -203,22 +283,70 @@ mod platform {
                 focus: info.hwndFocus.0 as isize,
                 pid,
                 field: tracked.map(|field| field.token),
+                tab: captured.tab,
             })
         }
     }
     pub fn restore_and_paste(target: Target) -> Result<(), String> {
         // Clipboard panel paste always restores target activation/field after hiding the panel
         // so hiding our window never races Ctrl+V against the target app's WM_ACTIVATE.
-        restore_and_paste_checked(target, None, false)
+        restore_and_paste_checked(target, None, false, PasteOptions::default()).map(|_| ())
     }
+    #[allow(dead_code)]
     pub fn restore_and_paste_text(target: Target, expected: &str) -> Result<(), String> {
-        restore_and_paste_checked(target, Some(expected), true)
+        restore_and_paste_checked(target, Some(expected), true, PasteOptions::default()).map(|_| ())
+    }
+    /// Dictation paste with the chord, selection and verification the delivery plan asks for.
+    pub fn deliver_text(target: Target, expected: &str, options: PasteOptions) -> Result<Delivered, String> {
+        restore_and_paste_checked(target, Some(expected), true, options)
+    }
+    /// Presses Enter once, only after the dictation is confirmed inside the
+    /// original field and that field still has the keyboard focus.
+    pub fn send_enter_verified(target: Target, expected: &str, delivered: Delivered) -> Result<(), String> {
+        let field = target
+            .field
+            .ok_or("No se identificó el campo de destino; no se envió Enter.")?;
+        let before = delivered
+            .occurrences_before
+            .ok_or("El campo no permite comprobar la entrega; no se envió Enter.")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        loop {
+            let now = crate::paste_focus::occurrences_in_field(field, expected);
+            if now.is_some_and(|count| count > before) {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("No se pudo comprobar que el texto llegó al campo; no se envió Enter.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        let hwnd = HWND(target.hwnd as _);
+        wait_modifiers_released(std::time::Instant::now() + std::time::Duration::from_secs(2))?;
+        unsafe {
+            if GetForegroundWindow() != hwnd
+                || crate::paste_focus::check_focus(field, false) != crate::paste_focus::FieldMatch::Same
+            {
+                return Err("El campo original perdió el foco; no se envió Enter.".into());
+            }
+            if let Some(tab) = target.tab {
+                if crate::paste_focus::check_tab(tab, false) == crate::paste_focus::TabMatch::Different {
+                    return Err("Cambió la pestaña; no se envió Enter.".into());
+                }
+            }
+            let inputs = [key_input(VK_RETURN, false), key_input(VK_RETURN, true)];
+            if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) != inputs.len() as u32 {
+                return Err("Windows bloqueó la tecla Enter; el texto ya está pegado.".into());
+            }
+        }
+        crate::trace::mark("enter enviado");
+        Ok(())
     }
     fn restore_and_paste_checked(
         target: Target,
         expected: Option<&str>,
         allow_in_place: bool,
-    ) -> Result<(), String> {
+        options: PasteOptions,
+    ) -> Result<Delivered, String> {
         unsafe {
             let hwnd = HWND(target.hwnd as _);
             let mut pid = 0;
@@ -250,6 +378,8 @@ mod platform {
             // only a window that lost the front is activated again.
             let mut reactivate = false;
             let mut verify_native_focus = false;
+            let mut field_evidence = crate::paste_focus::FieldMatch::Unknown;
+            let mut tab_logged = false;
             while attempt == 0 || restore_started.elapsed() < RESTORE_BUDGET {
                 if reactivate {
                     reactivate = false;
@@ -310,10 +440,29 @@ mod platform {
                             // clipboard may stall this call. A renderer's HWND is not a field ID.
                             let sequence = clipboard_win::seq_num();
                             verify_clipboard(expected)?;
-                            use crate::paste_focus::FieldMatch;
+                            use crate::paste_focus::{FieldMatch, TabMatch};
+                            // Same window, another browser tab: switch back through the
+                            // tab's own accessibility pattern and verify again; never paste
+                            // into whatever tab happens to be in front.
+                            let tab = target.tab.map_or(TabMatch::Untracked, |tab| {
+                                crate::paste_focus::check_tab(tab, true)
+                            });
+                            if tab == TabMatch::Different {
+                                if !tab_logged {
+                                    crate::trace::mark("otra pestaña: volviendo a la original");
+                                    tab_logged = true;
+                                }
+                                stayed_in_front = false;
+                                continue;
+                            }
                             let evidence = target.field.map_or(FieldMatch::Unknown, |field| {
                                 crate::paste_focus::check_focus(field, false)
                             });
+                            field_evidence = evidence;
+                            // The exact original element having focus proves its tab is shown.
+                            if tab == TabMatch::Unavailable && evidence != FieldMatch::Same {
+                                return Err("No se pudo confirmar la pestaña original. No se pegó; el texto sigue copiado.".into());
+                            }
                             verify_native_focus = evidence == FieldMatch::Unknown;
                             let compatible = compatible_field(evidence, info.hwndFocus == focus, stayed_in_front,
                                 !stayed_in_front && verify_native_focus && native_edit_control(hwnd, focus));
@@ -352,36 +501,34 @@ mod platform {
                             } else {
                                 "foco restaurado"
                             });
-                            // Submit once only. Retrying Ctrl+V could duplicate already inserted text.
-                            let keys = [
-                                (VK_CONTROL, false),
-                                (VK_V, false),
-                                (VK_V, true),
-                                (VK_CONTROL, true),
-                            ];
-                            let inputs: Vec<INPUT> = keys
-                                .into_iter()
-                                .map(|(vk, up)| INPUT {
-                                    r#type: INPUT_KEYBOARD,
-                                    Anonymous: INPUT_0 {
-                                        ki: KEYBDINPUT {
-                                            wVk: vk,
-                                            dwFlags: if up {
-                                                KEYEVENTF_KEYUP
-                                            } else {
-                                                Default::default()
-                                            },
-                                            ..Default::default()
-                                        },
-                                    },
-                                })
-                                .collect();
+                            let mut delivered = Delivered::default();
+                            if options.require_selection {
+                                // Replace only the very selection seen at start, in its own field.
+                                let unchanged = target.field.and_then(crate::paste_focus::selection_unchanged);
+                                if field_evidence != crate::paste_focus::FieldMatch::Same || unchanged != Some(true) {
+                                    return Err(if unchanged.is_none() {
+                                        "No había texto seleccionado al empezar o el campo no permite comprobarlo. No se reemplazó nada; el dictado sigue copiado."
+                                    } else {
+                                        "La selección cambió desde que empezaste. No se reemplazó nada; el dictado sigue copiado."
+                                    }.into());
+                                }
+                            }
+                            if options.measure {
+                                if let (Some(field), Some(expected)) = (target.field, expected) {
+                                    delivered.occurrences_before = crate::paste_focus::occurrences_in_field(field, expected);
+                                }
+                                if GetForegroundWindow() != hwnd || modifiers_down() {
+                                    continue;
+                                }
+                            }
+                            // Submit once only. Retrying the paste could duplicate already inserted text.
+                            let inputs = chord(options.keys);
                             if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32)
                                 != inputs.len() as u32
                             {
                                 return Err("Windows bloqueo el pegado. Puede haber distintos permisos entre las apps; el texto sigue copiado.".into());
                             }
-                            return Ok(());
+                            return Ok(delivered);
                         }
                     }
                 }
@@ -405,6 +552,29 @@ mod platform {
             assert!(!compatible_field(Unknown, false, true, false));
             assert!(!compatible_field(Different, true, true, true));
             assert!(compatible_field(Same, false, false, false));
+        }
+
+        #[test]
+        fn paste_chords_press_and_release_in_order() {
+            use crate::dictation_options::PasteKeys;
+            let keys = |inputs: Vec<INPUT>| -> Vec<(u16, bool, bool)> {
+                inputs
+                    .iter()
+                    .map(|input| unsafe {
+                        let ki = input.Anonymous.ki;
+                        (ki.wVk.0, ki.dwFlags.contains(KEYEVENTF_KEYUP), ki.dwFlags.contains(KEYEVENTF_EXTENDEDKEY))
+                    })
+                    .collect()
+            };
+            assert_eq!(
+                keys(chord(PasteKeys::CtrlV)),
+                vec![(VK_CONTROL.0, false, false), (VK_V.0, false, false), (VK_V.0, true, false), (VK_CONTROL.0, true, false)]
+            );
+            assert_eq!(
+                keys(chord(PasteKeys::ShiftInsert)),
+                vec![(VK_SHIFT.0, false, false), (VK_INSERT.0, false, true), (VK_INSERT.0, true, true), (VK_SHIFT.0, true, false)]
+            );
+            assert_eq!(keys(chord(PasteKeys::CtrlShiftV)).len(), 6);
         }
 
         #[test]

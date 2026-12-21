@@ -1,3 +1,4 @@
+import SykaColorPicker from './shared/ui/SykaColorPicker';
 import ReplaySettings from './ReplaySettings';
 import { FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
 import {shallowEqual} from './shallow-equal';
@@ -16,14 +17,17 @@ const pendingDate = (seconds: number) => seconds ? new Date(seconds * 1000).toLo
 const pendingSize = (bytes: number) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(bytes >= 104857600 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 export {ScreenOverlay,ScreenSelection,ScreenIndicator} from './ScreenCaptureViews';
 
-export default function ScreenRecorder() {
+export default function ScreenRecorder({compact=false,copyOnly=false}:{compact?:boolean;copyOnly?:boolean}={}) {
   const [windowsShortcuts, setWindowsShortcuts] = useState(false);
   const [preferencesReady,setPreferencesReady]=useState(!native);
   const [preferencesError,setPreferencesError]=useState('');
   const [preferencesAttempt,setPreferencesAttempt]=useState(0);
-  const [preferences, setPreferences] = useState<Preferences>(defaultCapturePreferences);
+  const [preferences, setPreferences] = useState<Preferences>(()=>{
+    if(compact&&!native)try{return {...defaultCapturePreferences,...JSON.parse(localStorage.getItem('whisperra.preview.screen')||'{}')}}catch{}
+    return defaultCapturePreferences
+  });
   const autosave=useAutoSave<Preferences>(async p=>{
-    if(!native)return;
+    if(!native){if(compact)localStorage.setItem('whisperra.preview.screen',JSON.stringify(p));return}
     const saved=await invoke<Preferences>('screen_preferences');
     await invoke('screen_save_preferences',{preferences:{...saved,audio:p.audio,frame_color:p.frame_color,image_auto_copy:p.image_auto_copy}});
   });
@@ -32,7 +36,7 @@ export default function ScreenRecorder() {
   const [pending, setPending] = useState<PendingVideo[]>([]);
   const [discarding, setDiscarding] = useState<string | null>(null);
   useEffect(()=>{
-    if(!native)return;
+    if(!native||copyOnly)return;
     let alive=true;
     const refresh=()=>{if(document.visibilityState==='visible')void invoke<PendingVideo[]>('screen_pending').then(value=>{if(alive&&Array.isArray(value))setPending(value);}).catch(()=>{});};
     refresh();const timer=setInterval(refresh,5000);
@@ -61,32 +65,38 @@ export default function ScreenRecorder() {
     try { await action(); setMessage(success); } catch (e) { setMessage(String(e)); } finally { setBusy(false); }
   };
   const occupied = !preferencesReady || ['recording', 'paused', 'pausing', 'resuming', 'reframing', 'saving', 'cancelling', 'selecting', 'starting', 'editing'].includes(status.phase);
+  const copyControl = <div className="form-row"><label htmlFor="image-auto-copy">Copiar al soltar la selección<span>Va directo al portapapeles, sin abrir el editor.</span></label><SettingsSwitch id="image-auto-copy" label="Copiar al soltar la selección" checked={preferences.image_auto_copy} disabled={occupied||busy} onChange={image_auto_copy=>changePreferences({...preferences,image_auto_copy})}/></div>
+  const loadError=preferencesError&&<p className="notice" role="alert">No se pudieron cargar las preferencias: {preferencesError} <button onClick={()=>setPreferencesAttempt(value=>value+1)}>Volver a cargar preferencias</button></p>;
+  if(copyOnly)return <div className="swift-group">{loadError}{copyControl}<AutoSaveStatus save={autosave}/></div>
   return <section className="screen-recorder-panel">
-    {preferencesError&&<p className="notice" role="alert">No se pudieron cargar las preferencias: {preferencesError} <button onClick={()=>setPreferencesAttempt(value=>value+1)}>Volver a cargar preferencias</button></p>}
+    {loadError}
     <>
       <h3>Audio predeterminado</h3>
       <div className="swift-group">
         <div className="swift-row">
-          <VideoAudioSettings value={preferences.audio} disabled={occupied||busy} onChange={audio=>changePreferences({...preferences,audio})}/>
+          <VideoAudioSettings compact={compact} value={preferences.audio} disabled={occupied||busy} onChange={audio=>changePreferences({...preferences,audio})}/>
         </div>
       </div>
       <h3>Capturas de imagen</h3>
       <div className="swift-group">
-        {!isMac && <div className="form-row"><label htmlFor="windows-capture-shortcuts">Impr Pant para Whispera<span>Mientras Whispera está abierto, las capturas de Windows pasan a Ctrl + Alt + Shift + F12.</span></label><SettingsSwitch id="windows-capture-shortcuts" label="Impr Pant para Whispera" checked={windowsShortcuts} disabled={!native||occupied||busy} onChange={enabled=>void run(async()=>{await invoke('save_windows_capture_shortcuts',{enabled});setWindowsShortcuts(enabled);},'Atajos de captura guardados.')}/></div>}
-        <div className="form-row"><label htmlFor="image-auto-copy">Copiar al soltar la selección<span>Va directo al portapapeles, sin abrir el editor.</span></label><SettingsSwitch id="image-auto-copy" label="Copiar al soltar la selección" checked={preferences.image_auto_copy} disabled={occupied||busy} onChange={image_auto_copy=>changePreferences({...preferences,image_auto_copy})}/></div>
-        <div className="form-row"><label htmlFor="screen-frame-color">Color del recuadro<span>Para capturas y video. Blanco por defecto.</span></label><input id="screen-frame-color" type="color" value={preferences.frame_color} disabled={occupied||busy} onChange={e=>changePreferences({...preferences,frame_color:e.target.value})}/></div>
+        {!compact&&!isMac && <div className="form-row"><label htmlFor="windows-capture-shortcuts">Impr Pant para Whispera<span>Mientras Whispera está abierto, las capturas de Windows pasan a Ctrl + Alt + Shift + F12.</span></label><SettingsSwitch id="windows-capture-shortcuts" label="Impr Pant para Whispera" checked={windowsShortcuts} disabled={!native||occupied||busy} onChange={enabled=>void run(async()=>{await invoke('save_windows_capture_shortcuts',{enabled});setWindowsShortcuts(enabled);},'Atajos de captura guardados.')}/></div>}
+        {!compact&&copyControl}
+        <div className="form-row"><label htmlFor="screen-frame-color">Color del recuadro<span>Para capturas y video. Blanco por defecto.</span></label>{compact?<div className="q-colors" role="group" aria-label="Color del recuadro">
+          {['#394153','#325e8b','#655299','#246959','#985034','#943d57'].map((color,i)=><button key={color} style={{backgroundColor:color}} aria-label={['Grafito','Azul','Violeta','Verde','Naranja','Rosa'][i]} aria-pressed={preferences.frame_color===color} disabled={occupied||busy} onClick={()=>changePreferences({...preferences,frame_color:color})}/>)}
+          <SykaColorPicker id="screen-frame-color" label="Otro color" value={preferences.frame_color} disabled={occupied||busy} onChange={frame_color=>changePreferences({...preferences,frame_color})}/>
+          </div>:<input id="screen-frame-color" type="color" value={preferences.frame_color} disabled={occupied||busy} onChange={e=>changePreferences({...preferences,frame_color:e.target.value})}/>}</div>
       </div>
-      <AutoSaveStatus save={autosave}/>
-      <p className="muted-note">Seleccioná el área y grabá. Al detener, el video queda en el portapapeles para pegar con {commandKey}+V en aplicaciones que admitan archivos. Se conserva una copia temporal en esta computadora.</p>
+      {(!compact||autosave.error)&&<AutoSaveStatus save={autosave}/>}
+      {!compact&&<p className="muted-note">Seleccioná el área y grabá. Al detener, el video queda en el portapapeles para pegar con {commandKey}+V en aplicaciones que admitan archivos. Se conserva una copia temporal en esta computadora.</p>}
     </>
-    <div className="screen-record-actions">
+    {!compact&&<><div className="screen-record-actions">
       <button disabled={!native || busy || occupied} onClick={() => void run(() => invoke('screen_select'))}>Seleccionar área y grabar</button>
       <button disabled={!native||busy||(occupied&&!['recording','paused'].includes(status.phase))} onClick={()=>void run(()=>invoke('screen_select_image'))}>Capturar imagen</button>
       {status.phase === 'recording' && <p role="status">Grabando. Pulsá otra vez tu atajo para terminar.</p>}
       {status.phase === 'selecting' && <p role="status">Seleccioná el área. Escape cancela.</p>}
       {status.phase === 'saving' && <p role="status">Preparando video para pegar…</p>}
     </div>
-    <p className="capture-shortcuts">Deshacer <kbd>{commandKey}+Z</kbd> · Rehacer <kbd>{commandKey}+Shift+Z</kbd> · Alinear trazos <kbd>Shift</kbd></p>
+    <p className="capture-shortcuts">Deshacer <kbd>{commandKey}+Z</kbd> · Rehacer <kbd>{commandKey}+Shift+Z</kbd> · Alinear trazos <kbd>Shift</kbd></p></>}
 
     {status.path && !occupied && <div className="screen-result"><p>{status.copied ? `Video copiado. Pegalo con ${commandKey}+V.` : 'Video disponible. Podés volver a copiarlo.'}</p><button onClick={() => void run(() => invoke('screen_copy'), 'Video copiado para pegar.')}>Copiar video</button><button onClick={() => void run(() => invoke('screen_reveal'))}>Ver archivo temporal</button></div>}
     {(message || status.error) && <p role="status" className="notice">{message || status.error}</p>}
@@ -103,7 +113,7 @@ export default function ScreenRecorder() {
         </div>
       </li>)}</ul>
     </section>}
-    <ReplaySettings/>
+    {(!compact||native)&&<ReplaySettings/>}
     {!native && <p>La captura de pantalla requiere la aplicación de {systemName}.</p>}
   </section>;
 }

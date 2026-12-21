@@ -20,9 +20,9 @@ try {
     };
   });
   await page.goto((process.env.WHISPERA_TEST_URL||'http://127.0.0.1:5190')+'/');
-  await page.getByRole('heading',{name:'Transcripción',exact:true}).waitFor();
+  await page.locator('.q-main').waitFor();
   await page.evaluate(()=>window.dictionary=[{id:'restored',source:'wispara',target:'Whispera',enabled:true}]);
-  await page.getByRole('button',{name:'Diccionario personal',exact:true}).click();
+  await page.getByRole('button',{name:'Todas las secciones'}).click();await page.getByRole('button',{name:'Diccionario personal',exact:true}).click();
   await page.locator('.rule-row').waitFor();
   assert.equal(await page.locator('.rule-row').count(),1,'Entering dictionary reloads restored rules');
   await page.evaluate(()=>window.dictionary.push({id:'external',source:'groc',target:'Groq',enabled:true}));

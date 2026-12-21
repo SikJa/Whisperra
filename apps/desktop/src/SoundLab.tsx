@@ -4,18 +4,8 @@ import { MotionConfig } from 'motion/react';
 import ControlledFolder from './ControlledFolder';
 import './sound-lab.css';
 
-export const soundPairs = [
-  { id: 'pop', name: 'Pop', note: 'Corto y discreto', source: 'Handy · MIT' },
-  { id: 'marimba', name: 'Marimba', note: 'Percusión cálida', source: 'Handy · MIT' },
-  { id: 'cristal', name: 'Cristal', note: 'Dos notas de vidrio', source: 'Whispera · Original' },
-  { id: 'gota', name: 'Gota', note: 'Líquido y ligero', source: 'Whispera · Original' },
-  { id: 'madera', name: 'Madera', note: 'Seco y suave', source: 'Whispera · Original' },
-  { id: 'seda', name: 'Seda', note: 'Entrada gradual', source: 'Whispera · Original' },
-  { id: 'pulso', name: 'Pulso', note: 'Digital y preciso', source: 'Whispera · Original' },
-  { id: 'orbita', name: 'Órbita', note: 'Deslizamiento tonal', source: 'Whispera · Original' },
-  { id: 'tecla', name: 'Tecla', note: 'Un toque mínimo', source: 'Whispera · Original' },
-  { id: 'destello', name: 'Destello', note: 'Tres notas brillantes', source: 'Whispera · Original' },
-];
+import {soundPairs} from './sound-pairs';
+export {soundPairs};
 type Cue = 'start' | 'stop' | 'pair';
 const file = (id: string, cue: 'start' | 'stop') => `/sound-lab/${id}-${cue}.wav`;
 export default function SoundLab() {
@@ -88,6 +78,6 @@ export default function SoundLab() {
       <div className="sound-downloads"><a href={file(selected, 'start')} download><Download size={14}/>Inicio.wav</a><a href={file(selected, 'stop')} download><Download size={14}/>Fin.wav</a></div>
       {error && <p role="alert" className="sound-error">{error}</p>}
     </aside></div>
-    <footer className="sound-sources"><a href="/sound-lab/SOURCES.md" target="_blank" rel="noreferrer">Créditos y referencias</a><a href="https://github.com/cjpais/Handy" target="_blank" rel="noreferrer">Handy</a><a href="https://docs.wisprflow.ai/articles/6409258247-starting-your-first-dictation" target="_blank" rel="noreferrer">Wispr Flow</a><a href="https://ai.superwhisper.com/changelog" target="_blank" rel="noreferrer">Superwhisper</a></footer>
+    <footer className="sound-sources"><a href="/sound-lab/SOURCES.md" target="_blank" rel="noreferrer">Créditos y referencias</a><a href="https://bencho.dev/sounds" target="_blank" rel="noreferrer">Bencho</a><a href="https://docs.wisprflow.ai/articles/6409258247-starting-your-first-dictation" target="_blank" rel="noreferrer">Wispr Flow</a><a href="https://ai.superwhisper.com/changelog" target="_blank" rel="noreferrer">Superwhisper</a></footer>
   </main></MotionConfig>;
 }

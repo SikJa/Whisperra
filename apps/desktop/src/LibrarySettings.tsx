@@ -6,15 +6,16 @@ import { SettingsSwitch } from './ResourceControls';
 import {useAutoSave,AutoSaveStatus} from './useAutoSave';
 import LibraryBrowser from './LibraryBrowser';
 import WhisperaSelect from './WhisperaSelect';
-import PalettePanel from './PalettePanel';
-import {selectionFromHex,selectionHex} from './palette';
 import './LibraryBrowser.css';
 
 type Preferences = { captureGlobal:boolean; incognito:boolean; hoverActivation:boolean; censorSecrets:boolean; skipSecrets:boolean; historyLimit:number; autoDeleteHours:number; clearUnpinnedOnRestart:boolean; transcribeVideo:boolean; videoTranscriptAttachment:boolean; backgroundColor:string };
 const defaults:Preferences = {captureGlobal:true,incognito:false,hoverActivation:false,censorSecrets:true,skipSecrets:false,historyLimit:250,autoDeleteHours:48,clearUnpinnedOnRestart:false,transcribeVideo:true,videoTranscriptAttachment:true,backgroundColor:'#000000'};
 export default function LibrarySettings() {
   const [tab,setTab]=useState<'browser'|'settings'>('browser');
-  const [value,setValue]=useState(defaults);
+  const [value,setValue]=useState<Preferences>(()=>{
+    if(!native)try{return {...defaults,...JSON.parse(localStorage.getItem('whisperra.preview.library')||'{}')}}catch{}
+    return defaults
+  });
   const [loading,setLoading]=useState(native);
   const [ready,setReady]=useState(!native);
   const [loadError,setLoadError]=useState('');
@@ -23,6 +24,7 @@ export default function LibrarySettings() {
   useEffect(()=>{let alive=true;if(native){setLoading(true);setReady(false);setLoadError('');void invoke<Partial<Preferences>>('library_preferences').then(p=>{if(alive){setValue({...defaults,...p});setReady(true);}}).catch(e=>{if(alive)setLoadError(String(e));}).finally(()=>{if(alive)setLoading(false);});}return()=>{alive=false;};},[loadAttempt]);
   const autosave=useAutoSave<Preferences>(async next=>{
     const patch=Object.fromEntries(Object.keys(defaults).map(key=>[key,next[key as keyof Preferences]]));
+    if(!native){localStorage.setItem('whisperra.preview.library',JSON.stringify(patch));return}
     await invoke('library_action',{action:'settings',id:null,value:patch});
   });
   const changeValue=(change:(p:Preferences)=>Preferences)=>setValue(p=>{const next=change(p);autosave.queue(next);return next;});
@@ -42,10 +44,8 @@ export default function LibrarySettings() {
     </div>
     <div id="library-panel-settings" role="tabpanel" aria-labelledby="library-tab-settings" hidden={tab!=='settings'}>
     {loadError&&<p className="notice" role="alert">{loadError} <button disabled={loading} onClick={()=>setLoadAttempt(attempt=>attempt+1)}>Reintentar lectura</button></p>}
-    <fieldset disabled={!native||loading||!ready} style={{border:0,padding:0,margin:0,minWidth:0}}>
-      <div className="form-row"><label>Color de fondo del portapapeles</label><PalettePanel title="Color de fondo del portapapeles" value={selectionFromHex(value.backgroundColor)} onChange={color=>changeValue(p=>({...p,backgroundColor:selectionHex(color)}))}/></div>
+    <fieldset disabled={loading||!ready} style={{border:0,padding:0,margin:0,minWidth:0}}>
       {toggle('captureGlobal','Guardar lo copiado en otras aplicaciones','Textos, enlaces, imágenes y archivos. Se guarda localmente.')}
-      {toggle('hoverActivation','Abrir al apoyar el cursor en el borde','Desactivado por defecto: usá el atajo de teclado para abrir el portapapeles sin aperturas accidentales.')}
       {toggle('incognito','Pausar el historial','No guardar nuevos elementos, incluidas las capturas de Whispera.')}
       <h3>Privacidad y secretos</h3>
       {toggle('censorSecrets','Censurar contraseñas, claves y tokens automáticamente','Detecta claves API, JWT, claves privadas, .env y contraseñas para mostrarlos ocultos hasta que los reveles.')}
@@ -54,7 +54,7 @@ export default function LibrarySettings() {
       <div className="form-row"><label htmlFor="library-retention">Eliminar automáticamente</label><WhisperaSelect id="library-retention" label="Eliminar automáticamente" value={String(value.autoDeleteHours)} onChange={hours=>changeValue(p=>({...p,autoDeleteHours:Number(hours)}))} options={[...new Set([0,24,48,168,720,value.autoDeleteHours])].map(hours=>({value:String(hours),label:hours===0?'Nunca':hours<168?`${hours} horas`:`${hours/24} días`}))}/></div>
       {toggle('clearUnpinnedOnRestart','Limpiar al reiniciar','Conservar solamente los elementos fijados.')}
       <h3>Voz de los videos</h3>
-      {toggle('transcribeVideo','Transcribir el micrófono con Groq','Solo videos nuevos con Micrófono o Ambos. Usa tu clave, modelo y diccionario.')}
+      {toggle('transcribeVideo','Transcribir el micrófono','Para videos nuevos con Micrófono o Ambos. Usa el motor y el modelo de Transcripción. En modo local, los tiempos son aproximados.')}
       {toggle('videoTranscriptAttachment','Incluir transcripción al copiar el video','Adjunta un archivo .txt cuando esté listo. La aplicación de destino decide qué formatos acepta.')}
     </fieldset>
     <div className="page-actions"><AutoSaveStatus save={autosave}/><button disabled={!native} onClick={()=>void invoke('library_toggle').catch(e=>setError(String(e)))}><ClipboardList size={16}/>Abrir estante</button></div>

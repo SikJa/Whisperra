@@ -8,6 +8,10 @@ pub fn play(settings: &Settings, stop: bool) {
     if !settings.sounds {
         return;
     }
+    let volume = settings.sound_volume.clamp(0.0, 1.0);
+    if volume <= 0.001 {
+        return;
+    }
     macro_rules! pair {
         ($name:literal) => {
             if stop {
@@ -34,7 +38,7 @@ pub fn play(settings: &Settings, stop: bool) {
     let _ = std::thread::Builder::new()
         .name("whispera-sound".into())
         .spawn(move || unsafe {
-            let Ok(data) = cached_quiet_wav(data) else {
+            let Ok(data) = cached_quiet_wav(data, volume) else {
                 return;
             };
             #[cfg(target_os = "windows")]
@@ -54,27 +58,32 @@ pub fn play(settings: &Settings, stop: bool) {
             }
         });
 }
-/// Decodes and scales each embedded WAV once per process instead of on every dictation.
-fn cached_quiet_wav(data: &'static [u8]) -> Result<std::sync::Arc<Vec<u8>>, String> {
+/// Decodes and scales each embedded WAV per volume step instead of on every dictation.
+fn cached_quiet_wav(data: &'static [u8], volume: f64) -> Result<std::sync::Arc<Vec<u8>>, String> {
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex, OnceLock},
     };
-    static CACHE: OnceLock<Mutex<HashMap<usize, Arc<Vec<u8>>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<(usize, u8), Arc<Vec<u8>>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = data.as_ptr() as usize;
+    let step = (volume.clamp(0.0, 1.0) * 100.0).round() as u8;
+    let key = (data.as_ptr() as usize, step);
     if let Ok(map) = cache.lock() {
         if let Some(wav) = map.get(&key) {
             return Ok(Arc::clone(wav));
         }
     }
-    let wav = Arc::new(quiet_wav(data)?);
+    let wav = Arc::new(quiet_wav(data, f64::from(step) / 100.0)?);
     if let Ok(mut map) = cache.lock() {
+        if map.len() >= 64 {
+            map.clear();
+        }
         map.insert(key, Arc::clone(&wav));
     }
     Ok(wav)
 }
-fn quiet_wav(data: &[u8]) -> Result<Vec<u8>, String> {
+fn quiet_wav(data: &[u8], volume: f64) -> Result<Vec<u8>, String> {
+    let gain = volume.clamp(0.0, 1.0) * 0.65;
     let mut reader =
         hound::WavReader::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
     let spec = reader.spec();
@@ -93,7 +102,7 @@ fn quiet_wav(data: &[u8]) -> Result<Vec<u8>, String> {
             for sample in reader.samples::<f32>() {
                 let s = sample.map_err(|e| e.to_string())? as f64;
                 writer
-                    .write_sample((s.clamp(-1., 1.) * 0.35 * 32767.) as i16)
+                    .write_sample((s.clamp(-1., 1.) * gain * 32767.) as i16)
                     .map_err(|e| e.to_string())?;
             }
         } else {
@@ -101,7 +110,7 @@ fn quiet_wav(data: &[u8]) -> Result<Vec<u8>, String> {
             for sample in reader.samples::<i32>() {
                 let s = sample.map_err(|e| e.to_string())? as f64 / max;
                 writer
-                    .write_sample((s.clamp(-1., 1.) * 0.35 * 32767.) as i16)
+                    .write_sample((s.clamp(-1., 1.) * gain * 32767.) as i16)
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -117,7 +126,7 @@ mod tests {
             include_bytes!("../../public/sound-lab/cristal-start.wav").as_slice(),
             include_bytes!("../../public/sound-lab/pop-start.wav").as_slice(),
         ] {
-            let wav = super::quiet_wav(data).unwrap();
+            let wav = super::quiet_wav(data, 0.7).unwrap();
             assert!(
                 hound::WavReader::new(std::io::Cursor::new(wav))
                     .unwrap()
@@ -125,5 +134,22 @@ mod tests {
                     > 0
             );
         }
+    }
+
+    #[test]
+    fn sound_volume_scales_amplitude_cleanly() {
+        let data = include_bytes!("../../public/sound-lab/cristal-start.wav").as_slice();
+        let peak = |vol: f64| -> i32 {
+            let wav = super::quiet_wav(data, vol).unwrap();
+            hound::WavReader::new(std::io::Cursor::new(wav))
+                .unwrap()
+                .samples::<i16>()
+                .filter_map(Result::ok)
+                .map(|s| i32::from(s).abs())
+                .max()
+                .unwrap_or(0)
+        };
+        assert_eq!(peak(0.0), 0);
+        assert!(peak(1.0) > peak(0.3));
     }
 }

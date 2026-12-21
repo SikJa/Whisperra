@@ -71,11 +71,13 @@ try{
   };
   await page.addInitScript({content:`(${installNativeMock})();(${setup})();`});
   await page.goto(base+'/?view=settings');
-  await page.getByRole('heading',{name:'Transcripción',exact:true}).waitFor();
+  await page.locator('.q-rail').getByRole('button',{name:'Transcripción',exact:true}).click();await page.getByRole('heading',{name:'Transcripción',exact:true}).waitFor();
 
+  await page.locator('.q-advanced summary',{hasText:'Configurar perfiles y conexión'}).click();
   // Add OpenAI preset and verify it activates with gpt-4o-transcribe.
   await page.getByRole('button',{name:'OpenAI',exact:true}).click();
   await page.locator('#stt-model').waitFor();
+  await page.waitForFunction(()=>window.readMockSettings().sttProfiles.some(p=>p.id==='openai'));
   assert.equal(await page.locator('#stt-model').inputValue(),'gpt-4o-transcribe');
   assert.equal(await page.locator('#stt-url').inputValue(),'https://api.openai.com/v1');
   // The engine summary follows the newly active provider, not the stale Groq snapshot.
@@ -123,7 +125,9 @@ try{
   assert.equal(await page.locator('#stt-api-key').count(),0);
 
   // Toggle offline spoken formatting and set auto-stop silence timeout.
+  await page.locator('.q-subtabs').getByRole('button',{name:'Comportamiento',exact:true}).click();
   await page.locator('#spoken-formatting').click();
+  await page.locator('.q-subtabs').getByRole('button',{name:'Voz e idioma',exact:true}).click();
   const autoStop=page.locator('#auto-stop');
   await autoStop.focus();
   await autoStop.press('ArrowDown');
@@ -131,6 +135,7 @@ try{
   assert.equal(await autoStop.getAttribute('data-value'),'2.5');
 
   // Switch to Local engine and verify GPU health banner + reset action.
+  await page.locator('.q-subtabs').getByRole('button',{name:'Motor y modelos',exact:true}).click();
   await page.getByRole('tab',{name:'Local en tu PC',exact:true}).click();
   await page.getByText(/GPU omitida por fallo previo/).waitFor();
   await page.getByRole('button',{name:'Restablecer GPU',exact:true}).click();

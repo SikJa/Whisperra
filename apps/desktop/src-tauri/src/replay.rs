@@ -71,13 +71,14 @@ fn configure(app:&tauri::AppHandle,value:Preferences)->Result<(),String>{
     let old=preferences(app);
     if !value.hotkey.is_empty()&&old.hotkey!=value.hotkey{
         let key=crate::shortcuts::parse(&value.hotkey)?;
-        if app.global_shortcut().is_registered(key){return Err("Ese atajo ya está en uso".into());}
-        crate::shortcuts::register(app,&value.hotkey)?;
+        if crate::is_configured_hotkey(app,key)||(!crate::shortcuts::is_hook_managed(key)&&app.global_shortcut().is_registered(key)){return Err("Ese atajo ya está en uso".into());}
+        crate::shortcuts::register_key(app,key)?;
     }
     if let Err(error)=app.state::<Store>().put("replay_preferences",&value){
-        if old.hotkey!=value.hotkey&&!value.hotkey.is_empty(){let _=app.global_shortcut().unregister(crate::shortcuts::parse(&value.hotkey)?);}return Err(error);
+        if old.hotkey!=value.hotkey&&!value.hotkey.is_empty(){let _=crate::shortcuts::unregister_key(app,crate::shortcuts::parse(&value.hotkey)?);}return Err(error);
     }
-    if old.hotkey!=value.hotkey&&!old.hotkey.is_empty(){if let Ok(key)=crate::shortcuts::parse(&old.hotkey){let _=app.global_shortcut().unregister(key);}}
+    if old.hotkey!=value.hotkey&&!old.hotkey.is_empty(){if let Ok(key)=crate::shortcuts::parse(&old.hotkey){let _=crate::shortcuts::unregister_key(app,key);}}
+    let _=crate::sync_hotkeys(app);
     stop(app);
     if value.enabled{if let Err(error)=start(app,value){change(app,|s|{s.phase="error".into();s.error=error;});}}else{change(app,|status|{status.phase="off".into();status.available_seconds=0.;status.error.clear();});}
     Ok(())

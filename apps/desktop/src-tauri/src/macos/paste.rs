@@ -33,8 +33,49 @@ pub fn restore_and_paste(target: Target) -> Result<(), String> {
     restore(target, None)
 }
 
+#[allow(dead_code)]
 pub fn restore_and_paste_text(target: Target, expected: &str) -> Result<(), String> {
     restore(target, Some(expected))
+}
+
+impl Target {
+    /// Per-application rules are matched by executable name, which macOS targets do not carry.
+    pub fn process_name(&self) -> Option<String> {
+        None
+    }
+    pub fn site(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Same shape as on Windows; macOS always pastes with Command+V.
+#[derive(Clone, Copy)]
+pub struct PasteOptions {
+    pub keys: crate::dictation_options::PasteKeys,
+    pub require_selection: bool,
+    pub measure: bool,
+}
+impl Default for PasteOptions {
+    fn default() -> Self {
+        Self { keys: crate::dictation_options::PasteKeys::CtrlV, require_selection: false, measure: false }
+    }
+}
+#[derive(Clone, Copy, Default)]
+pub struct Delivered;
+
+pub fn capture_for_edit() -> Option<Target> {
+    capture()
+}
+
+pub fn deliver_text(target: Target, expected: &str, options: PasteOptions) -> Result<Delivered, String> {
+    if options.require_selection {
+        return Err("Editar la selección por voz todavía no está disponible en macOS. El dictado sigue copiado.".into());
+    }
+    restore(target, Some(expected)).map(|_| Delivered)
+}
+
+pub fn send_enter_verified(_target: Target, _expected: &str, _delivered: Delivered) -> Result<(), String> {
+    Err("Dictar y enviar todavía no verifica la entrega en macOS; el texto quedó pegado y no se envió Enter.".into())
 }
 
 fn restore(target: Target, expected: Option<&str>) -> Result<(), String> {

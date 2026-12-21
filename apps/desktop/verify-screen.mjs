@@ -9,15 +9,22 @@ try {
   await page.addInitScript(installNativeMock,{});
   await page.goto((process.env.WHISPERA_TEST_URL || 'http://127.0.0.1:5190') + '/');
   await page.getByRole('button', { name: 'Capturas y video', exact: true }).click();
-  assert.equal(await page.getByRole('button',{name:'Sin audio Solo la imagen'}).getAttribute('aria-pressed'),'true');
-  await page.getByRole('button',{name:'Ambos Tu voz y la computadora'}).click();
+  for(const name of ['Micrófono','Audio de la computadora']){
+    const toggle=page.getByRole('switch',{name,exact:true});
+    assert.equal(await toggle.getAttribute('aria-checked'),'false');
+    await toggle.click();
+  }
   await page.getByText('Micrófono de prueba',{exact:true}).waitFor();
-  await page.getByRole('switch',{name:'Copiar al soltar la selección'}).click();
   assert.equal(await page.locator('.screen-recorder-panel .hotkey-field').count(),1);
   assert.equal(await page.locator('.replay-settings .hotkey-field').count(),1,'Only the separate replay shortcut lives here');
-  assert.equal(await page.locator('#screen-frame-color').inputValue(),'#ffffff');
+  assert.equal(await page.locator('#screen-frame-color').textContent(),'#FFFFFF');
+  await page.waitForFunction(()=>window.videoPreferences.audio==='both');
+  await page.locator('.q-rail').getByRole('button',{name:'Transcripción',exact:true}).click();
+  await page.getByRole('button',{name:'Comportamiento',exact:true}).click();
+  await page.getByRole('switch',{name:'Copiar al soltar la selección'}).click();
 
-  await page.getByText('Guardado automáticamente',{exact:true}).waitFor();
+  await page.waitForFunction(()=>window.videoPreferences.image_auto_copy);
+  await page.getByRole('button',{name:'Capturas y video',exact:true}).click();
   assert.deepEqual(await page.evaluate(() => window.videoPreferences), { audio: 'both', hotkey: 'Control+Shift+F9', image_hotkey:'Control+Shift+F10', frame_color:'#ffffff', image_auto_copy:true });
   await page.getByRole('button', { name: 'Seleccionar área y grabar' }).click();
   assert.ok(await page.evaluate(() => window.calls.some(c => c.command === 'screen_select')));

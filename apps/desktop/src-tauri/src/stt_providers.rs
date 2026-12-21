@@ -24,7 +24,7 @@ use std::{
 
 pub const DEFAULT_GROQ_ID: &str = "groq";
 pub const DEFAULT_GROQ_BASE_URL: &str = "https://api.groq.com/openai/v1";
-const KEYRING_SERVICE: &str = "Whispera.Desktop.Preview";
+pub(crate) const KEYRING_SERVICE: &str = "Whispera.Desktop.Preview";
 const MAX_PROFILES: usize = 32;
 const MAX_EXTRA_HEADERS: usize = 16;
 const MAX_REDIRECTS: usize = 3;
@@ -146,6 +146,10 @@ pub struct SttTestResult {
 fn key_cache() -> &'static Mutex<HashMap<String, String>> {
     static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn keyring_account_for(profile_id: &str) -> String {
+    keyring_account(profile_id)
 }
 
 fn keyring_account(profile_id: &str) -> String {
@@ -288,6 +292,7 @@ pub fn removed_profile_ids(old: &[SttProfile], new: &[SttProfile]) -> Vec<String
 pub fn forget_removed_profile_keys(old: &[SttProfile], new: &[SttProfile]) {
     for id in removed_profile_ids(old, new) {
         let _ = delete_key(&id);
+        crate::key_pool::remove_all_extra(&id);
     }
 }
 
@@ -728,6 +733,16 @@ pub(crate) fn http_reason(provider_name: &str, status: u16, body: &str) -> Strin
     }
 }
 
+/// Puts the key that got a 429 (or was rejected) to rest, so the next request
+/// rotates to another key of the same profile (`key_pool`).
+fn note_key_failure(secret: Option<&str>, status: u16, headers: &reqwest::header::HeaderMap, body: &str) {
+    let (Some(key), Some(reason)) = (secret, crate::key_pool::should_rotate(status)) else {
+        return;
+    };
+    let hint = crate::key_pool::rest_hint(headers, body);
+    crate::key_pool::rest(key, crate::key_pool::rest_for(reason, hint), reason);
+}
+
 pub(crate) fn friendly_http_error(provider_name: &str, status: u16, body: &str, secret: Option<&str>) -> String {
     redact(
         &format!(
@@ -860,6 +875,7 @@ async fn send_openai_compat(
         };
 
         let status = response.status();
+        let response_headers = response.headers().clone();
         let body = response
             .text()
             .await
@@ -878,6 +894,7 @@ async fn send_openai_compat(
             format = "json";
             continue;
         }
+        note_key_failure(secret, status.as_u16(), &response_headers, &body);
         return Err(friendly_http_error(&profile.name, status.as_u16(), &body, secret));
     }
 
@@ -947,11 +964,13 @@ async fn send_deepgram(
             )
         })?;
     let status = response.status();
+    let response_headers = response.headers().clone();
     let body = response
         .text()
         .await
         .map_err(|_| format!("No se pudo leer la respuesta de {}", profile.name))?;
     if !status.is_success() {
+        note_key_failure(secret, status.as_u16(), &response_headers, &body);
         return Err(friendly_http_error(&profile.name, status.as_u16(), &body, secret));
     }
     parse_deepgram_response(&body)
@@ -991,11 +1010,13 @@ async fn send_elevenlabs(
             )
         })?;
     let status = response.status();
+    let response_headers = response.headers().clone();
     let body = response
         .text()
         .await
         .map_err(|_| format!("No se pudo leer la respuesta de {}", profile.name))?;
     if !status.is_success() {
+        note_key_failure(secret, status.as_u16(), &response_headers, &body);
         return Err(friendly_http_error(&profile.name, status.as_u16(), &body, secret));
     }
     parse_elevenlabs_response(&body)

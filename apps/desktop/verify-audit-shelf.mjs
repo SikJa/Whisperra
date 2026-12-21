@@ -72,7 +72,7 @@ try{
   assert.equal(await page.locator('.wh-video-time').innerText(),'0:12');
   await page.waitForFunction(()=>document.querySelector('.wh-video-tile img')?.naturalWidth>0);
   assert.ok(await page.locator('.wh-video-tile img').evaluate(image=>image.naturalWidth>0));
-  await page.getByText('Voz transcrita',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.__qa.calls.some(c=>c.command==='video_transcript_action')),false);
   await page.locator('.item-main').hover();
   await page.locator('.item-main .preview-expand').focus();
   await page.keyboard.press('Enter');
@@ -90,7 +90,7 @@ try{
   assert.ok(controlsBox.y>=mediaBox.y+mediaBox.height-1,'Video controls must not cover the image');
   assert.equal(await page.locator('[title="Acceso rapido"]').count(),0);
   assert.equal(await page.locator('[title="Editar imagen"]').count(),0,'No image editor on videos');
-  assert.equal(await page.getByLabel('Texto del video').inputValue(),'Transcripcion de prueba del video.');
+  assert.equal(await page.getByLabel('Texto del video').textContent(),'Transcripcion de prueba del video.');
   await page.getByRole('button',{name:'Copiar texto',exact:true}).click();
   assert.ok(await page.evaluate(()=>window.__qa.calls.some(c=>c.command==='video_transcript_action'&&c.args.action==='copy')));
   await page.locator('.item-main .preview-contract').focus();
@@ -103,8 +103,9 @@ try{
   await page.waitForFunction(()=>document.querySelectorAll('.item-main').length===5,null,{timeout:15000});
   await page.locator('.item-main[data-id="image"]').hover();
   for(const id of ['text','link','file'])assert.equal(await page.locator(`.item-main[data-id="${id}"] [title="Editar imagen"]`).count(),0);
-  await page.locator('.item-main[data-id="image"]').getByTitle('Editar imagen',{exact:true}).click();
-  assert.ok(await page.evaluate(()=>window.__qa.calls.some(c=>c.command==='library_media_open'&&c.args.mode==='canvas'&&c.args.id==='image')));
+  assert.equal(await page.getByTitle('Editar imagen',{exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Guardar video',exact:true}).count(),1);
+  assert.equal(await page.evaluate(()=>window.__qa.calls.some(c=>c.command==='library_media_open')),false);
   await page.evaluate(async()=>{await window.edge.copySubitem({id:'video',paths:['C:\\fixture.mp4']});window.edge.startDrag({id:'video',paths:['C:\\fixture.mp4']});});
   await page.waitForFunction(()=>window.__qa.calls.some(c=>c.command==='library_drag'));
   assert.ok(await page.evaluate(()=>window.__qa.calls.some(c=>c.command==='library_action'&&c.args.action==='copy'&&c.args.value.paths[0]==='C:\\fixture.mp4')));
@@ -119,96 +120,50 @@ try{
   const settingsText=await page.locator('.blade').innerText();
   assert.ok(!/COMUNIDAD|COMMUNITY|Edge-Drop v/i.test(settingsText));
   assert.ok(!settingsText.includes('Acceso rapido de capturas'));
-  await page.getByRole('button',{name:/^(Buscar actualizaciones|Abrir actualizaciones)$/}).click();
-  await page.waitForTimeout(150);
-  assert.ok(await page.evaluate(()=>window.__qa.calls.some(c=>c.command==='open_updates')),'Shelf updates must open the real Whispera updater');
-  assert.equal(await page.getByRole('button',{name:'Notificarme',exact:true}).count(),0,'No disconnected duplicate update preferences');
-  await page.getByRole('button',{name:'Posición',exact:true}).click();
-  await page.locator('.wh-edge-tabs').waitFor();
-  assert.ok(await page.locator('.wh-edge-tabs button span').evaluateAll(labels=>labels.every(el=>el.scrollWidth<=el.clientWidth+1)));
-  await page.getByRole('button',{name:'Borde derecho',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('.blade-right')&&!document.querySelector('.wh-edge-tabs button:disabled'));
-  await page.getByRole('button',{name:'Borde superior',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('.blade-top')&&!document.querySelector('.wh-edge-tabs button:disabled'));
+  assert.doesNotMatch(settingsText,/Apariencia|actualizaciones|pasar el cursor/i)
+  const position=page.getByRole('group',{name:'Posición',exact:true})
+  await position.waitFor()
+  await position.getByRole('button',{name:'Derecha',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.blade-right')&&!document.querySelector('.wr-options button:disabled'));
+  await position.getByRole('button',{name:'Arriba',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.blade-top')&&!document.querySelector('.wr-options button:disabled'));
   await page.evaluate(()=>window.edge.updateSettings({horizontalOffset:0}));
   const left=await page.locator('.blade').evaluate(el=>el.getBoundingClientRect().x);
   await page.evaluate(()=>window.edge.updateSettings({horizontalOffset:1}));
   await page.waitForFunction(left=>document.querySelector('.blade').getBoundingClientRect().x>left+50,left);
-  await page.getByRole('button',{name:'Borde izquierdo',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('.blade-left')&&!document.querySelector('.wh-edge-tabs button:disabled'));
+  await position.getByRole('button',{name:'Izquierda',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.blade-left')&&!document.querySelector('.wr-options button:disabled'));
   await page.screenshot({path:'../../.local/library-position-headless.png',omitBackground:true});
   await page.evaluate(()=>window.__qa.failSettings=true);
-  await page.getByRole('button',{name:'Borde derecho',exact:true}).click();
+  await position.getByRole('button',{name:'Derecha',exact:true}).click();
   await page.getByRole('alert').filter({hasText:'Fallo simulado'}).waitFor();
-  assert.equal(await page.locator('.wh-edge-tabs button:disabled').count(),0);
+  assert.equal(await page.locator('.wr-options button:disabled').count(),0);
   assert.equal(await page.locator('.blade-container').evaluate(el=>getComputedStyle(el).pointerEvents),'auto');
   await page.evaluate(()=>window.__qa.failSettings=false);
   await page.emulateMedia({reducedMotion:'reduce'});
-  await page.getByRole('button',{name:'Borde derecho',exact:true}).click();
+  await position.getByRole('button',{name:'Derecha',exact:true}).click();
   await page.waitForFunction(()=>Boolean(document.querySelector('.blade-right')));
-  assert.equal(await page.locator('.wh-edge-pill').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
-  await page.getByRole('button',{name:'Borde izquierdo',exact:true}).click();
+  await position.getByRole('button',{name:'Izquierda',exact:true}).click();
   await page.waitForFunction(()=>Boolean(document.querySelector('.blade-left')));
 
 
   const cases=[];
-  const card=title=>page.locator('.setting-card').filter({has:page.locator('.setting-title').getByText(title,{exact:true})});
-  const setPill=async(title,name,key,value)=>{
-    await card(title).getByRole('button',{name,exact:true}).click();
-    await page.waitForFunction(({key,value})=>window.__qa.settings[key]===value,{key,value});
-    cases.push({title,name,key,value,passed:true});
-  };
-  const toggle=async(title,key)=>{
-    const el=card(title).getByRole('switch');
-    for(let i=0;i<2;i++){
-      const value=await el.getAttribute('aria-checked')!=='true';await el.click();
-      await page.waitForFunction(({key,value})=>window.__qa.settings[key]===value,{key,value});
-      assert.equal(await el.getAttribute('aria-checked'),String(value));cases.push({title,key,value,passed:true});
+  for(const [key,label] of [['incognito','Modo incógnito'],['clearUnpinnedOnRestart','Borrar no fijados al reiniciar']]){
+    const control=page.getByRole('switch',{name:label})
+    const old=await control.getAttribute('aria-checked')==='true'
+    for(const value of [!old,old]){
+      await control.click()
+      await page.waitForFunction(({key,value})=>window.__qa.settings[key]===value,{key,value})
     }
-  };
-  await page.getByRole('button',{name:'Comportamiento',exact:true}).click();
-  for(const [title,key] of [['Iniciar al iniciar sesión','launchAtLogin'],['Modo incógnito','incognito'],['Mover los elementos pegados arriba','movePastedToTop'],['Borrar no fijados al reiniciar','clearUnpinnedOnRestart']])await toggle(title,key);
-  await card('Activación al pasar el cursor').getByRole('switch').click();
-  await page.waitForFunction(()=>window.__qa.settings.hoverActivation===true);
-  await toggle('Protección de pantalla completa','suppressInFullscreen');
-  await card('Activación al pasar el cursor').getByRole('switch').click();
-  await page.waitForFunction(()=>window.__qa.settings.hoverActivation===false);
-  assert.equal(await card('Protección de pantalla completa').getByRole('switch').isDisabled(),true);
-  cases.push({title:'Hover → fullscreen dependency',passed:true});
-  for(const n of [100,250,500,1000])await setPill('Capacidad del historial',String(n),'historyLimit',n);
-  for(const [name,value] of [['Nunca',0],['1h',1],['6h',6],['24h',24],['7d',168]])await setPill('Temporizador de eliminación automática',name,'autoDeleteHours',value);
-  await page.evaluate(()=>window.__qa.failSettings=true);
-  const launch=card('Iniciar al iniciar sesión').getByRole('switch');const old=await launch.getAttribute('aria-checked');await launch.click();
-  await page.getByRole('alert').filter({hasText:'Fallo simulado al guardar'}).waitFor();
-  assert.equal(await launch.getAttribute('aria-checked'),old,'Failed startup write must not pretend to be saved');
-  await page.evaluate(()=>window.__qa.failSettings=false);
-  await toggle('Iniciar al iniciar sesión','launchAtLogin');
-  cases.push({title:'Settings save failure, unchanged value, retry',passed:true});
-  await page.getByRole('button',{name:'Posición',exact:true}).click();
-  await toggle('Indicador de posición en el borde','showEdgeLocationHint');
-  for(const [name,value] of [['Arriba','top'],['Centro','center'],['Abajo','bottom']])await setPill('Posición del activador de borde',name,'triggerAlignment',value);
-  for(const [name,value] of [['0%',0],['Center',.5],['100%',1]])await setPill('Posición vertical',name,'verticalOffset',value);
-  for(const title of ['Tamaño del área de desplazamiento','Grosor del activador de borde','Altura del panel']){
-    for(const el of await card(title).locator('button:not([role="slider"])').all()){
-      const name=await el.innerText();const n=await page.evaluate(()=>window.__qa.calls.length);await el.click();
-      await page.waitForFunction(n=>window.__qa.calls.slice(n).some(c=>c.command==='library_action'&&c.args.action==='settings'),n);
-      cases.push({title,name,passed:true,effect:'Settings IPC patch; native geometry separately limited'});
+    cases.push({title:label,passed:true})
+  }
+  for(const [label,key,options] of [['Capacidad del historial','historyLimit',[['100',100],['250',250],['500',500],['1000',1000]]],['Eliminar automáticamente','autoDeleteHours',[['1 h',1],['6 h',6],['1 d',24],['7 d',168],['Nunca',0]]]]){
+    for(const [name,value] of options){
+      await page.getByRole('group',{name:label}).getByRole('button',{name,exact:true}).click()
+      await page.waitForFunction(({key,value})=>window.__qa.settings[key]===value,{key,value})
+      cases.push({title:label,value,passed:true})
     }
   }
-  await page.getByRole('button',{name:'Apariencia',exact:true}).click();
-  await toggle('Indicador de copia','showCopyIndicator');
-  for(const [name,value] of [['Pequeño',.85],['Normal',1],['Grande',1.15]])await setPill('Tamaño del texto',name,'fontSizeScale',value);
-  await toggle('Efectos de sonido','soundEffects');
-  await page.locator('.style-preview-toggle-btn').click();
-  await page.locator('.indicator-card').first().waitFor();
-  for(const [index,value] of ['logo','check','copy','sparkle'].entries()){
-    await page.locator('.indicator-card').nth(index).click();
-    await page.waitForFunction(value=>window.__qa.settings.copyIndicatorStyle===value,value);
-    assert.ok(await page.locator('.indicator-card').nth(index).evaluate(el=>el.classList.contains('active')));
-    cases.push({title:'Estilo indicador',value,passed:true});
-  }
-  await page.locator('.style-preview-toggle-btn').click();
-  await page.getByRole('button',{name:'Comportamiento',exact:true}).click();
   await page.locator('.hotkey-field').click();
   await page.keyboard.press('Control+Alt+F9');
   await page.waitForFunction(()=>window.__qa.settings.toggleHotkey==='Ctrl+Alt+F9');
@@ -217,31 +172,10 @@ try{
   await page.locator('.hotkey-inline-reset-btn').click();
   await page.waitForFunction(()=>window.__qa.settings.toggleHotkey==='Alt+C');
   cases.push({title:'Atajo: capturar combinación, cancelar Escape, restaurar Alt+C',passed:true});
-  const langCard=page.locator('.setting-card').filter({has:page.locator('.shelf-card-bottom button[data-active]')});
-  await page.locator('.setting-card').filter({has:page.locator('.shelf-card-bottom')}).first().locator('.shelf-card-bottom button').first().click();
-  const languages=await langCard.locator('button[data-active]').allTextContents();
-  for(let i=0;i<languages.length;i++){
-    const target=langCard.locator('button[data-active]').nth(i);
-    const label=await target.innerText();await target.click();
-    await page.waitForTimeout(100);
-    const value=await page.evaluate(()=>window.__qa.settings.language);
-    cases.push({title:'Idioma del estante',label,value,passed:true,effect:'Seleccionado, persistido en adaptador simulado; no traducción semántica auditada'});
-    // The card stays first below the promoted updater; its text changes with locale.
-    await page.locator('.setting-card').filter({has:page.locator('.shelf-card-bottom')}).first().locator('.shelf-card-bottom button').first().click();
-    assert.equal(await langCard.locator('button[data-active="true"]').count(),1);
-  }
-  const spanish=langCard.locator('button[data-active]').filter({hasText:'Español'}).first();await spanish.click();
-  await page.getByRole('button',{name:'Apariencia',exact:true}).waitFor();
-  await page.evaluate(()=>window.__qa.opened=[]);
-  await page.evaluate(()=>window.open=url=>{window.__qa.opened.push(url);return null;});
-  await page.getByRole('button',{name:'Novedades',exact:true}).click();
-  assert.ok((await page.evaluate(()=>window.__qa.opened)).some(url=>url==='https://github.com/kazu00001/Whispera-K/releases'));
-  cases.push({title:'Novedades uses correct release repository; window.open intercepted',passed:true});
   await writeFile('../../outputs/auditoria-2026-10-06/evidencias/shelf-options.json',JSON.stringify(cases,null,2));
 
   const controlInventory=[];
-  for(const section of ['Comportamiento','Posición','Apariencia']){
-    await page.getByRole('button',{name:section,exact:true}).click();await page.waitForTimeout(250);
+  for(const section of ['Configuración']){
     const controls=await page.locator('.blade button,.blade input,.blade select,[role="menuitem"]').evaluateAll(elements=>elements.filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden').map(e=>({tag:e.tagName,type:e.type||'',role:e.getAttribute('role')||'',label:e.getAttribute('aria-label')||e.title||e.textContent?.trim().slice(0,180)||'',context:e.closest('.setting-card,.settings-shelf-card')?.querySelector('.setting-title')?.textContent||'',disabled:e.disabled||false,value:e.type==='password'?'redacted':e.value,options:e.tagName==='SELECT'?[...e.options].map(o=>({value:o.value,label:o.textContent})):[],min:e.min,max:e.max})));
     controlInventory.push({section,controls});
   }

@@ -6,6 +6,7 @@ import type { CleanSummary, MemoryStats, Settings, StorageUsage } from './client
 import { SettingsSwitch } from './ResourceControls';
 import WhisperaSelect from './WhisperaSelect';
 import MacPermissions from './MacPermissions';
+import DictationOptions from './dictation-options/DictationOptions';
 import { isMac, systemName } from './platform';
 
 const formatBytes = (bytes: number) => {
@@ -40,10 +41,19 @@ const QUOTA_OPTIONS = [
   { value: '0', label: 'Sin límite' },
 ] as const;
 
+// Human names for the native windows that keep a WebView2 renderer alive.
+const WINDOW_NAMES:Record<string,string>={main:'Ajustes',recorder:'Grabadora',library:'Portapapeles','screen-tools':'Barra de grabación','screen-hud':'Controles de grabación','screen-ink':'Lienzo de dibujo',tray:'Menú de la bandeja'};
+function windowNames(labels:string[]){
+  const names=labels.map(label=>WINDOW_NAMES[label]??(label.startsWith('screen-select')?'Marco de captura':label));
+  return [...new Set(names)].join(', ');
+}
+
 export default function ApplicationSettings({
+  section,
   settings,
   patch,
 }: {
+  section?:number;
   settings?: Settings;
   patch?: (change: Partial<Settings>) => void;
 }) {
@@ -128,6 +138,7 @@ export default function ApplicationSettings({
   }
 
   return <>
+    {(section===undefined||section===0)&&<>
     <h3>Inicio de la aplicación</h3>
     <div className="swift-group">
       <div className="form-row">
@@ -138,10 +149,12 @@ export default function ApplicationSettings({
           disabled={!api.native || enabled === null || busy} onChange={value => void change(value)} />
       </div>
     </div>
-    <p role="status" aria-live="polite">{!api.native ? 'Esta opción está disponible en la aplicación instalada.' : busy ? 'Guardando…' : saved ? 'Guardado automáticamente.' : enabled === null && !error ? `Consultando ${systemName}…` : ''}</p>
+    <p role="status" aria-live="polite">{!api.native ? 'Esta opción está disponible en la aplicación instalada.' : busy ? 'Guardando…' : saved && section===undefined ? 'Guardado automáticamente.' : enabled === null && !error ? `Consultando ${systemName}…` : ''}</p>
     {error && <div role="alert"><p>{error}</p><button disabled={busy} onClick={() => { setError(''); setReload(value => value + 1); }}>Volver a consultar</button></div>}
 
+    </>}
     {settings && patch && <>
+      {(section===undefined||section===0)&&<>
       <h3>Rendimiento y memoria RAM</h3>
       <div className="swift-group">
         <div className="form-row">
@@ -160,7 +173,11 @@ export default function ApplicationSettings({
           <div className="form-row">
             <label>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--app-ink)' }}>
-                <Cpu size={14} />Uso actual: {mem.workingSetMb.toFixed(0)} MB activos · {mem.privateMb.toFixed(0)} MB reservados ({mem.processCount} procesos)
+                <Cpu size={14} />Whispera ocupa {mem.privateMb.toFixed(0)} MB de RAM
+              </span>
+              <span>
+                Núcleo {mem.rustMb.toFixed(0)} MB · Interfaz (WebView2) {mem.webviewMb.toFixed(0)} MB · {mem.processCount} procesos
+                {mem.openWindows.length ? ` · Abierto: ${windowNames(mem.openWindows)}` : ''}
               </span>
               <span>
                 Sistema: {(mem.systemAvailableMb / 1024).toFixed(1)} GB libres de {(mem.systemTotalMb / 1024).toFixed(1)} GB
@@ -181,6 +198,8 @@ export default function ApplicationSettings({
         )}
       </div>
 
+      </>}
+      {(section===undefined||section===1)&&<>
       <h3>Almacenamiento y limpieza automática</h3>
       <div className="swift-group">
         <div className="form-row">
@@ -246,7 +265,9 @@ export default function ApplicationSettings({
         </div>
       </div>
       {cleanMsg && <p role="status" className="local-hint" style={{ marginTop: 8 }}>{cleanMsg}</p>}
+      </>}
     </>}
-    <MacPermissions />
+    {section===undefined?<DictationOptions/>:section>=2?<DictationOptions section={section===2?'paste':'rules'}/>:null}
+    {(section===undefined||section===0)&&<MacPermissions/>}
   </>;
 }

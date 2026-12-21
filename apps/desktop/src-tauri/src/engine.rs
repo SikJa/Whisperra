@@ -32,9 +32,10 @@ pub struct Engine {
     queued_start: Mutex<Option<QueuedTake>>,
     pub mute_journal: PathBuf,
     paste_target_pending: Mutex<Option<PasteTarget>>,
-    paste_focus_gate: Mutex<()>,
+    pub(crate) paste_focus_gate: Mutex<()>,
     pub live: Mutex<std::collections::HashMap<String, crate::incremental::Live>>,
     local_stream: Mutex<Option<(String, crate::local_asr::LiveLocalStream)>>,
+    claude_stream: Mutex<Option<(String, crate::cli_stt::ClaudeLive)>>,
     closed: Arc<AtomicBool>,
 }
 impl Drop for Engine {
@@ -130,6 +131,7 @@ impl Engine {
             paste_focus_gate: Mutex::new(()),
             live: Mutex::new(std::collections::HashMap::new()),
             local_stream: Mutex::new(None),
+            claude_stream: Mutex::new(None),
             closed,
         })
     }
@@ -211,20 +213,48 @@ fn queue_start_while_processing(last_stop: Option<std::time::Instant>, now: std:
     last_stop.is_none_or(|at| now.duration_since(at) >= DOUBLE_TAP)
 }
 
+use crate::dictation_options::TakeMode;
+/// How the current take was started (hold to talk, dictate and send, edit the selection).
+/// Takes started from the recorder buttons or a queue have no entry and are plain toggles.
+static TAKE_MODE: Mutex<Option<(String, TakeMode)>> = Mutex::new(None);
+
+fn take_mode(session: &str) -> TakeMode {
+    let mut slot = TAKE_MODE.lock().unwrap_or_else(|e| e.into_inner());
+    match slot.take() {
+        Some((id, mode)) if id == session => mode,
+        other => {
+            *slot = other;
+            TakeMode::Toggle
+        }
+    }
+}
+
 pub fn toggle_dictation(app: &tauri::AppHandle) -> Result<bool, String> {
+    toggle_dictation_as(app, TakeMode::Toggle)
+}
+
+/// Starts or stops dictation from one of its shortcuts. Only the plain toggle queues
+/// a take while another is processing: a queued hold, send or edit would run later
+/// without the key held, the destination it was meant for or its selection.
+pub fn toggle_dictation_as(app: &tauri::AppHandle, mode: TakeMode) -> Result<bool, String> {
     let pressed = std::time::Instant::now();
     let _updating = crate::updates::work(app)?;
     let engine = app.state::<Engine>();
+    let capture: fn() -> Option<crate::paste::Target> = if mode == TakeMode::Edit {
+        crate::paste::capture_for_edit
+    } else {
+        crate::paste::capture
+    };
     // Start capturing the foreground text field in parallel before acquiring `gate`
     // if we look idle; discarded if the locked phase turns out to be active.
     let maybe_start = !["recording", "paused", "processing"]
         .contains(&engine.recorder.snapshot().phase.as_str());
-    let target_handle = maybe_start.then(|| std::thread::spawn(crate::paste::capture));
+    let target_handle = maybe_start.then(|| std::thread::spawn(capture));
     let _guard = engine.gate.lock().map_err(|_| "El motor esta ocupado")?;
     let state = engine.recorder.snapshot();
     if state.phase == "processing" || engine.processing.load(Ordering::SeqCst) {
         let last_stop = *LAST_STOP.lock().unwrap_or_else(|e| e.into_inner());
-        if queue_start_while_processing(last_stop, pressed) {
+        if mode == TakeMode::Toggle && queue_start_while_processing(last_stop, pressed) {
             // An in-progress restoration can expose a transient field.
             // Without a stable target, the next take stays copy-only.
             engine.queue_take(pressed, || {
@@ -238,13 +268,56 @@ pub fn toggle_dictation(app: &tauri::AppHandle) -> Result<bool, String> {
     } else {
         "start"
     };
+    // An error on screen is closed by the shortcut; the next press starts a take.
+    // Otherwise a failure that repeats on every start (a missing session) could never
+    // be dismissed with the keyboard.
+    if action == "start" && error_on_screen(app, &state) {
+        dismiss_error(app, &engine);
+        return Ok(false);
+    }
     if action == "stop" {
         *LAST_STOP.lock().unwrap_or_else(|e| e.into_inner()) = Some(pressed);
+        if mode == TakeMode::Send {
+            // Finishing a take with the send shortcut is an explicit request to send it.
+            let mut slot = TAKE_MODE.lock().unwrap_or_else(|e| e.into_inner());
+            let keep_edit = slot.as_ref().is_some_and(|(id, mode)| id == &state.session && *mode == TakeMode::Edit);
+            if !keep_edit {
+                *slot = Some((state.session.clone(), TakeMode::Send));
+            }
+        }
     }
     let target_handle = target_handle
-        .or_else(|| (action == "start").then(|| std::thread::spawn(crate::paste::capture)));
+        .or_else(|| (action == "start").then(|| std::thread::spawn(capture)));
     control_locked(app, &engine, &state, action, pressed, target_handle.map(PasteTarget::Capturing))?;
+    if action == "start" {
+        *TAKE_MODE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((engine.recorder.snapshot().session, mode));
+    }
     Ok(action == "start")
+}
+
+/// Hold to talk: releasing the key stops the take it started, and only that one.
+pub fn hold_released(app: &tauri::AppHandle) {
+    let Ok(_updating) = crate::updates::work(app) else { return };
+    let engine = app.state::<Engine>();
+    let Ok(_guard) = engine.gate.lock() else { return };
+    let state = engine.recorder.snapshot();
+    let held = TAKE_MODE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|(id, mode)| id == &state.session && *mode == TakeMode::Hold);
+    if !held
+        || !["recording", "paused"].contains(&state.phase.as_str())
+        || engine.processing.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    let now = std::time::Instant::now();
+    *LAST_STOP.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+    if let Err(error) = control_locked(app, &engine, &state, "stop", now, None) {
+        engine.recorder.change(|s| s.error = error);
+    }
 }
 pub fn control(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
     let pressed = std::time::Instant::now();
@@ -328,6 +401,42 @@ fn control_locked(
                     *slot = Some((id.clone(), stream));
                 }
             }
+            // Claude's dictation socket accepts audio in real time: stream the take
+            // while it is recorded so the pill shows its words live.
+            let profile = crate::stt_providers::active_profile(&settings);
+            if !local
+                && settings.incremental_transcription
+                && profile.kind == crate::stt_providers::SttProviderKind::Claude
+            {
+                let dir = engine.recorder.root.join(&id);
+                let view = engine.recorder.clone();
+                let watch = engine.recorder.clone();
+                let session_id = id.clone();
+                let watched_id = id.clone();
+                let stream = crate::cli_stt::ClaudeLive::start(
+                    dir,
+                    settings.language.clone(),
+                    rules.clone(),
+                    std::time::Duration::from_secs(profile.timeout_secs),
+                    move |partial| {
+                        view.change(|s| {
+                            if s.session == session_id && s.phase == "recording" {
+                                s.text = partial;
+                            }
+                        });
+                    },
+                    move || {
+                        let s = watch.snapshot();
+                        s.session == watched_id && ["recording", "paused"].contains(&s.phase.as_str())
+                    },
+                );
+                if let Ok(mut slot) = engine.claude_stream.lock() {
+                    if let Some((_, mut previous)) = slot.take() {
+                        previous.abort();
+                    }
+                    *slot = Some((id.clone(), stream));
+                }
+            }
             // A local model transcribes the whole take in well under a second, so
             // the windowed upload pipeline only matters for remote providers. Defer writing
             // incremental-plan.json off the synchronous hotkey-start path so disk
@@ -402,6 +511,15 @@ fn control_locked(
         "pause" => {
             engine.recorder.pause()?;
         }
+        "dismiss" => {
+            // During a take only the notice goes; the recorder stays on screen.
+            if ["recording", "paused", "processing"].contains(&state.phase.as_str()) {
+                engine.recorder.change(|s| s.error.clear());
+                return Ok(());
+            }
+            dismiss_error(app, engine);
+            return Ok(());
+        }
         "mute" => {
             if !["recording", "paused"].contains(&state.phase.as_str()) {
                 return Err("No hay grabacion activa".into());
@@ -421,8 +539,11 @@ fn control_locked(
                 crate::trace::begin();
                 // A long take outlives the pooled connection: reopen it during the tail.
                 // Claude opens its own dictation socket instead of an HTTP connection.
+                let streaming = engine.claude_stream.lock().ok().is_some_and(|slot| {
+                    slot.as_ref().is_some_and(|(sid, _)| *sid == state.session)
+                });
                 if let Ok(s) = app.state::<Store>().get::<Settings>("settings") {
-                    if s.transcription_engine != "local" {
+                    if s.transcription_engine != "local" && !streaming {
                         let take = ["recording", "paused"].contains(&state.phase.as_str());
                         let preconnected = take
                             && app
@@ -461,6 +582,11 @@ fn control_locked(
                         stream.abort();
                     }
                 }
+                if let Ok(mut slot) = engine.claude_stream.lock() {
+                    if let Some((_, mut stream)) = slot.take() {
+                        stream.abort();
+                    }
+                }
                 *engine
                     .paste_target_pending
                     .lock()
@@ -481,6 +607,27 @@ fn control_locked(
     }
     engine.recorder.notify();
     Ok(())
+}
+/// The floating recorder is visible and shows an error while no take is running.
+fn error_on_screen(app: &tauri::AppHandle, state: &RecordingState) -> bool {
+    !state.error.is_empty()
+        && !["recording", "paused", "processing"].contains(&state.phase.as_str())
+        && app
+            .get_webview_window("recorder")
+            .and_then(|window| window.is_visible().ok())
+            .unwrap_or(false)
+}
+/// Clears the error shown by the recorder and hides it. A failed take keeps its
+/// audio and its entry in the history; only the notice goes away.
+fn dismiss_error(app: &tauri::AppHandle, engine: &Engine) {
+    engine.recorder.change(|s| {
+        s.error.clear();
+        if s.phase == "error" {
+            s.phase = "idle".into();
+        }
+        s.progress.clear();
+    });
+    hide_recorder_async(app);
 }
 fn hide_recorder(app: &tauri::AppHandle) {
     if take_active(app) {
@@ -709,7 +856,13 @@ fn schedule(
         let engine = app.state::<Engine>();
         match result {
             Ok((text, settings)) => {
-                let pasting = live_dictation && settings.auto_paste && !text.trim().is_empty();
+                let mode = take_mode(&id);
+                let options = crate::dictation_options::load(&app.state::<Store>());
+                // With default options this is exactly `auto_paste`; a mode or an app rule
+                // may also ask for a paste, decided once the destination is known.
+                let pasting = live_dictation
+                    && !text.trim().is_empty()
+                    && crate::dictation_options::may_deliver(&options, settings.auto_paste, mode);
                 // The text reaches its destination while it is saved, not after: the
                 // history and its files are synced to disk, which takes the longest
                 // exactly when the machine is busy.
@@ -722,45 +875,34 @@ fn schedule(
                     hide_recorder_async(&app);
                     let app_copy = app.clone();
                     let value = text.clone();
-                    // Err((message, copied)): `copied` means the text is safely on the clipboard.
-                    let pasted = tauri::async_runtime::spawn_blocking(move || -> Result<(), (String, bool)> {
+                    let (auto_paste, auto_copy) = (settings.auto_paste, settings.auto_copy);
+                    let pasted = tauri::async_runtime::spawn_blocking(move || {
                         // Resolve target capture lazily right before pasting.
                         let target = pending_target.and_then(|target| match target {
                             PasteTarget::Capturing(handle) => handle.join().ok().flatten(),
                             PasteTarget::Captured(target) => Some(target),
                         });
-                        // The clipboard history reads this text once the paste is done.
-                        crate::library::hold_collection(std::time::Duration::from_secs(3));
-                        let _resume = CollectionResume;
-                        let mut copied = false;
-                        for attempt in 0..3 {
-                            if app_copy.clipboard().read_text().ok().as_deref() == Some(&value)
-                                || (app_copy.clipboard().write_text(&value).is_ok()
-                                    && app_copy.clipboard().read_text().ok().as_deref() == Some(&value)) {
-                                copied = true; break;
-                            }
-                            if attempt < 2 { std::thread::sleep(std::time::Duration::from_millis(20)); }
-                        }
-                        if !copied { return Err(("No se pudo verificar el portapapeles. El texto esta guardado.".into(), false)); }
-                        match target {
-                            Some(target) => {
-                                let engine = app_copy.state::<Engine>();
-                                let _focus = engine.paste_focus_gate.lock().map_err(|_| ("Destino ocupado. El texto sigue copiado.".to_string(), true))?;
-                                crate::paste::restore_and_paste_text(target, &value).map_err(|e| (e, true))?;
-                                crate::trace::mark("evento de pegado enviado");
-                                Ok(())
-                            }
-                            None => Err(("Texto copiado al portapapeles (sin campo de destino al iniciar)".into(), true)),
-                        }
-                    }).await.map_err(|e| (e.to_string(), false)).and_then(|r| r);
+                        crate::delivery::deliver(&app_copy, target, &value, mode, auto_paste, auto_copy)
+                    })
+                    .await
+                    .map_err(|e| crate::delivery::Failure { message: e.to_string(), copied: false, had_target: false })
+                    .and_then(|r| r);
                     // With nowhere to paste, the text simply stays on the clipboard and the
-                    // recorder closes as usual: it only reopens when even copying failed.
-                    if let Err((e, true)) = &pasted {
-                        let _ = app.state::<Store>().event(e);
-                    }
-                    if let Err((e, false)) = pasted {
-                        let _ = app.state::<Store>().event(&e);
-                        engine.recorder.change(|s| s.error = e);
+                    // recorder closes as usual. It reopens when even copying failed and,
+                    // unless turned off, when a known destination refused the paste or a
+                    // requested Enter was not sent, so the text is never lost silently.
+                    let attention = match pasted {
+                        Ok(report) => report.notice.inspect(|notice| {
+                            let _ = app.state::<Store>().event(notice);
+                        }).filter(|_| options.notify_delivery_failure),
+                        Err(failure) => {
+                            let _ = app.state::<Store>().event(&failure.message);
+                            (!failure.copied || (failure.had_target && options.notify_delivery_failure))
+                                .then_some(failure.message)
+                        }
+                    };
+                    if let Some(message) = attention {
+                        engine.recorder.change(|s| s.error = message);
                         if let Some(window) = app.get_webview_window("recorder") {
                             crate::set_webview_visible(&window, true);
                             let _ = crate::floating_window::show_passive(&window);
@@ -854,14 +996,6 @@ impl Drop for Processing {
         });
     }
 }
-/// Gives the destination a moment to read the pasted text before the clipboard
-/// history opens the clipboard again.
-struct CollectionResume;
-impl Drop for CollectionResume {
-    fn drop(&mut self) {
-        crate::library::hold_collection(std::time::Duration::from_millis(250));
-    }
-}
 /// The transcript and its bookkeeping, synced to disk. `copy` leaves the text in the
 /// clipboard when no paste is going to put it there.
 fn persist(app: &tauri::AppHandle, id: &str, text: &str, copy: bool) -> Result<(), String> {
@@ -944,7 +1078,31 @@ async fn transcribe(app: &tauri::AppHandle, id: &str) -> Result<(String, Setting
             }
         }
     }
-    let text = if crate::incremental::enabled(&dir) {
+    let claude_stream = engine.claude_stream.lock().ok().and_then(|mut slot| {
+        if slot.as_ref().is_some_and(|(sid, _)| sid == id) {
+            slot.take().map(|(_, s)| s)
+        } else {
+            None
+        }
+    });
+    if let Some(mut stream) = claude_stream {
+        if let Some(raw_streamed) = stream.finish().await {
+            crate::trace::mark("claude en vivo");
+            // Same cleanup the uploaded path applies to every provider's answer.
+            let vocab: Vec<String> = rules
+                .iter()
+                .filter(|r| r.enabled && !r.target.trim().is_empty())
+                .map(|r| r.target.trim().to_owned())
+                .collect();
+            let cleaned = crate::local_cleanup::clean_transcript(&raw_streamed, &vocab, settings.spoken_formatting);
+            return Ok((groq::corrections(&cleaned, &rules), settings));
+        }
+    }
+    // The incremental plan freezes the remote settings chosen when the take started.
+    // If the local engine is selected now (finish or retry), never resume those uploads:
+    // transcribe the durable PCM on this device instead.
+    let local_now = settings.transcription_engine == "local";
+    let text = if !local_now && crate::incremental::enabled(&dir) {
         crate::incremental::finish(&dir).await?
     } else {
         let target = dir.clone();
@@ -1030,6 +1188,11 @@ pub fn shutdown(app: &tauri::AppHandle) {
             stream.abort();
         }
     }
+    if let Ok(mut slot) = engine.claude_stream.lock() {
+        if let Some((_, mut stream)) = slot.take() {
+            stream.abort();
+        }
+    }
     if ["recording", "paused"].contains(&engine.recorder.snapshot().phase.as_str()) {
         let _ = engine.recorder.stop();
     }
@@ -1039,6 +1202,16 @@ pub fn shutdown(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn take_mode_belongs_to_its_session_only() {
+        *TAKE_MODE.lock().unwrap() = Some(("hold-take".into(), TakeMode::Hold));
+        // Another session (a queued take, a recorder button) is a plain toggle and keeps
+        // the entry for the take it belongs to.
+        assert_eq!(take_mode("other"), TakeMode::Toggle);
+        assert_eq!(take_mode("hold-take"), TakeMode::Hold);
+        // Consumed once: a retry of the same take never sends or edits again.
+        assert_eq!(take_mode("hold-take"), TakeMode::Toggle);
+    }
     #[test]
     fn recorder_signal_tracks_phase_mute_session_and_errors_but_not_the_timer() {
         let base = RecordingState { phase: "recording".into(), session: "a".into(), ..Default::default() };

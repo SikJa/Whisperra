@@ -3,8 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Whispera</title>
-    <style>html,body,#root { margin:0; background:transparent!important; overflow:hidden; }</style>
+    <title>Whisperra</title>
+    <style>html,body { margin:0; background:transparent!important; overflow:hidden; }</style>
   </head>
-  <body><div id="root"></div><script type="module" src="/src/tray-menu.tsx"></script></body>
+  <body>
+    <nav id="root" tabindex="-1" aria-label="Whisperra">
+      <header><img src="/whisperra-dog.svg" alt="" width="29" height="24"><strong>Whisperra</strong><small></small><span role="status"></span></header>
+      <button data-item="recorder"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4"/></svg><span>Dictado</span><aside></aside></button>
+      <button data-item="screen"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7q0-2 2-2h9q2 0 2 2v10q0 2-2 2H5q-2 0-2-2z M16 10l5-3v10l-5-3"/></svg><span>Grabar pantalla</span><aside></aside></button>
+      <button data-item="screenshot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3 M16 3h3q2 0 2 2v3 M21 16v3q0 2-2 2h-3 M8 21H5q-2 0-2-2v-3 M6 12h12"/></svg><span>Capturar pantalla</span><aside></aside></button>
+      <button data-item="library"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5H6q-2 0-2 2v13q0 2 2 2h12q2 0 2-2V7q0-2-2-2h-2 M8 3h8v4H8z M8 12h8 M8 16h5"/></svg><span>Portapapeles</span><aside></aside></button>
+      <button data-item="import"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z M14 3v6h5 M8 14v2 M12 12v6 M16 14v2"/></svg><span>Transcribir archivo…</span><aside></aside></button>
+      <button data-item="settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4 M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></svg><span>Configuración</span><aside></aside></button>
+      <button data-item="updates"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-3L3 10m0-6v6h6 M4 14a8 8 0 0 0 14 3l3-3m0 6v-6h-6"/></svg><span>Buscar actualizaciones</span><aside></aside></button>
+      <button data-item="quit"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v10 M6 6a9 9 0 1 0 12 0"/></svg><span>Salir de Whisperra</span><aside></aside></button>
+    </nav>
+    <script type="module" src="/src/tray-menu.tsx"></script></body>
 </html>

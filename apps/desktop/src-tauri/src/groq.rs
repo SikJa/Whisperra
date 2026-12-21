@@ -247,6 +247,9 @@ pub fn prompt(rules: &[Rule]) -> String {
     }
     result
 }
+/// Transcribes a file and applies the dictionary (used by the audit tests; file
+/// imports go through `file_transcribe`, which splits and falls back).
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn transcribe(
     path: &Path,
     settings: &Settings,
@@ -296,7 +299,10 @@ async fn transcribe_inner(
     rules: &[Rule],
     apply: bool,
 ) -> Result<String, String> {
-    if settings.transcription_engine == "local" && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+    if settings.transcription_engine == "local" {
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+            return Err("El motor local requiere audio WAV decodificado.".into());
+        }
         let (path, local, owned_rules) = (path.to_owned(), settings.clone(), rules.to_vec());
         let text = tauri::async_runtime::spawn_blocking(move || crate::local_asr::transcribe(&path, &local, &owned_rules))
             .await
@@ -326,6 +332,12 @@ pub async fn request(
 }
 
 pub async fn request_segments(path: &Path, settings: &Settings, rules: &[Rule]) -> Result<serde_json::Value, String> {
+    if settings.transcription_engine == "local" {
+        // Both live capture and saved video use mono WAV parts. The timing
+        // parser applies dictionary corrections once, after recognition.
+        let text = transcribe_raw(path, settings, rules).await?;
+        return Ok(serde_json::json!({ "text": text, "segments": [] }));
+    }
     request_format(path, settings, rules, Some("segment")).await
 }
 
@@ -335,7 +347,7 @@ async fn request_format(path: &Path, settings: &Settings, rules: &[Rule], granul
     request_prepared(prepared, settings, rules, granularity).await
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct PreparedUpload {
     bytes: Vec<u8>,
     extension: String,
@@ -476,12 +488,57 @@ fn analyze_and_prepare_wav(mut bytes: Vec<u8>) -> (Vec<u8>, bool, bool, bool) {
     (bytes, background, false, speech)
 }
 
-async fn request_prepared(prepared: PreparedUpload, settings: &Settings, rules: &[Rule], granularity: Option<&str>) -> Result<serde_json::Value, String> {
+async fn request_prepared(mut prepared: PreparedUpload, settings: &Settings, rules: &[Rule], granularity: Option<&str>) -> Result<serde_json::Value, String> {
+    if settings.transcription_engine == "local" {
+        return Err("El modo local no permite enviar audio a un proveedor remoto.".into());
+    }
     let profile = crate::stt_providers::active_profile(settings);
-    request_prepared_with(prepared, settings, rules, granularity, &profile, || {
-        crate::stt_providers::resolve_auth_key(&profile)
+    let rotation = if profile.requires_key() {
+        crate::key_pool::rotation(&profile.id)
+    } else {
+        Vec::new()
+    };
+    if rotation.len() <= 1 {
+        return request_prepared_with(prepared, settings, rules, granularity, &profile, || {
+            crate::stt_providers::resolve_auth_key(&profile)
+        })
+        .await;
+    }
+    // Several keys: the ready ones in order; when all of them rest, still try the
+    // one that frees up first, in case the provider lifted the limit early.
+    let mut attempts: Vec<(u8, String)> = rotation
+        .iter()
+        .filter(|(_, _, resting)| resting.is_none())
+        .map(|(slot, key, _)| (*slot, key.clone()))
+        .collect();
+    if attempts.is_empty() {
+        attempts.extend(rotation.first().map(|(slot, key, _)| (*slot, key.clone())));
+    }
+    let total = attempts.len();
+    let mut last_error = String::new();
+    for (index, (_slot, key)) in attempts.into_iter().enumerate() {
+        let upload = if index + 1 < total { prepared.clone() } else { std::mem::take(&mut prepared) };
+        match request_prepared_with(upload, settings, rules, granularity, &profile, || Ok(Some(key.clone()))).await {
+            Ok(json) => return Ok(json),
+            Err(error) if crate::key_pool::is_resting(&key) => {
+                crate::trace::mark("clave en limite: se usa la siguiente");
+                last_error = error;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let soonest = crate::key_pool::rotation(&profile.id)
+        .into_iter()
+        .filter_map(|(_, _, until)| until)
+        .min();
+    Err(match soonest {
+        Some(until) => format!(
+            "Todas tus claves de {} llegaron al límite de uso; la primera se libera {}. El audio original sigue disponible para reintentar.",
+            profile.name,
+            crate::key_pool::until_label(until)
+        ),
+        None => last_error,
     })
-    .await
 }
 
 /// Sends one prepared upload to `profile`, reading the credential right before

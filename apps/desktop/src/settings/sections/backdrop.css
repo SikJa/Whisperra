@@ -1,0 +1,37 @@
+/* Window backdrop: sits behind the rail and panels (the shell isolates its stacking
+   context so z-index:-1 stays above the window fill and below every panel). */
+body #root .wr06{isolation:isolate}
+.wr06 .settings-backdrop{position:fixed;inset:0;z-index:-1;pointer-events:none;background:var(--backdrop-color,#18181b)}
+.wr06 .settings-backdrop img{display:block;width:100%;height:100%;object-fit:cover}
+.wr06 .settings-backdrop[data-mode=image]::after{content:'';position:absolute;inset:0;background:rgb(0 0 0 / var(--backdrop-dim,.74))}
+
+/* Picker */
+.wr06 .bd-picker{display:grid;gap:14px;margin:18px 0 0;padding:16px;border-radius:14px;background:var(--surface-raised);box-shadow:inset 0 0 0 1px var(--hairline)}
+.wr06 .bd-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.wr06 .bd-head h3{margin:0;font-size:14px;font-weight:600;color:#f4f4f5}
+.wr06 .bd-head p{margin:4px 0 0;max-width:420px;font-size:12.5px;line-height:1.4;color:var(--ink-3)}
+.wr06 .bd-modes{display:inline-flex;gap:2px;padding:3px;border-radius:11px;background:rgb(0 0 0 / .22);box-shadow:inset 0 0 0 1px var(--hairline)}
+.wr06 .bd-modes button{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 12px;border:0;border-radius:8px;background:none;color:var(--ink-3);font:inherit;font-size:13px;cursor:pointer;transition:background-color 160ms ease,color 160ms ease}
+.wr06 .bd-modes button svg{width:15px;height:15px}
+.wr06 .bd-modes button:hover{color:#f4f4f5}
+.wr06 .bd-modes button[aria-checked=true]{background:rgb(255 255 255 / .1);color:#fff}
+.wr06 .bd-body{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
+.wr06 .bd-thumbs{display:flex;align-items:center;gap:10px}
+.wr06 .bd-thumbs button{position:relative;width:92px;height:56px;padding:0;border:0;border-radius:10px;overflow:hidden;background:rgb(255 255 255 / .05);cursor:pointer;box-shadow:inset 0 0 0 1px var(--hairline);transition:transform 160ms var(--ease-out-ui)}
+.wr06 .bd-thumbs button img{width:100%;height:100%;object-fit:cover;display:block}
+.wr06 .bd-thumbs button[aria-checked=true]{box-shadow:0 0 0 2px #f4f4f5}
+.wr06 .bd-thumbs button:active{transform:scale(.97)}
+.wr06 .bd-thumbs .bd-upload{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--ink-2);font:inherit;font-size:11.5px}
+.wr06 .bd-thumbs .bd-upload svg{width:16px;height:16px}
+.wr06 .bd-thumbs .bd-upload:hover{background:rgb(255 255 255 / .09)}
+.wr06 .bd-dim{display:flex;align-items:center;gap:14px}
+.wr06 .bd-dim label{font-size:13px;color:var(--ink-2);white-space:nowrap}
+.wr06 .bd-dim label span{margin-left:6px;color:var(--ink-3)}
+.wr06 .bd-dim .size-control{width:200px}
+.wr06 .bd-colors .q-colors{display:flex;gap:8px}
+.wr06 .bd-colors .q-colors button{width:26px;height:26px;padding:0;border:0;border-radius:50%;cursor:pointer;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .16)}
+.wr06 .bd-colors .q-colors button[aria-checked=true]{box-shadow:inset 0 0 0 1px rgb(255 255 255 / .16),0 0 0 2px #18181b,0 0 0 4px #f4f4f5}
+.wr06 .bd-picker button.syka-color{display:flex;align-items:center;gap:10px;height:34px;padding:0 12px;background:var(--surface-raised);border:1px solid var(--hairline);border-radius:10px;font-size:13px}
+.wr06 .bd-error{display:flex;align-items:center;gap:6px;margin:0;font-size:12.5px;color:#fca5a5}
+.wr06 .bd-error svg{width:14px;height:14px}
+@media (prefers-reduced-motion:reduce){.wr06 .bd-modes button,.wr06 .bd-thumbs button{transition:none}}

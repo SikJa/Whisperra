@@ -133,7 +133,7 @@
   z-index: 0;
 }
 
-/* Quiet status dot (no loud pills or colored icon squares) */
+/* Quiet status text: color only, no dot */
 .swift-status {
   display: inline-flex;
   align-items: center;
@@ -143,6 +143,7 @@
   white-space: nowrap;
 }
 .swift-status i {
+  display: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;

@@ -83,7 +83,7 @@ mod tests {
         image.screen.state.lock().unwrap().phase="idle".into();
         assert_eq!(video.state.lock().unwrap().phase,"recording");
         assert!(!video.secondary);assert!(image.screen.secondary);
-        assert_eq!(label("image-session","screen-ink"),"image-ink");
-        assert_eq!(label("video-session","screen-ink"),"screen-ink");
+        assert_eq!(label("image-session","screen-tools"),"image-tools");
+        assert_eq!(label("video-session","screen-tools"),"screen-tools");
     }
 }

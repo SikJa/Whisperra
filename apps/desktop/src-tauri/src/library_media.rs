@@ -545,7 +545,26 @@ pub(crate) fn open(app: &tauri::AppHandle, id: &str, mode: &str) -> Result<(), S
             .set_position(tauri::PhysicalPosition::new(x as i32, y as i32))
             .map_err(|e| e.to_string())?;
     }
+    watch_first_show(app, label);
     Ok(())
+}
+/// The editor shows itself once its page committed its region. A page that never gets
+/// there (slow load under low RAM, a throttled first frame) used to leave an invisible
+/// window: after this long it is shown anyway, so a click always opens something.
+const MEDIA_SHOW_FALLBACK: std::time::Duration = std::time::Duration::from_secs(3);
+fn watch_first_show(app: &tauri::AppHandle, label: String) {
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("whispera-media-show".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            std::thread::sleep(MEDIA_SHOW_FALLBACK);
+            let Some(window) = app.get_webview_window(&label) else { return; };
+            if !window.is_visible().unwrap_or(true) && window.show().is_ok() {
+                let _ = window.set_focus();
+                let _ = app.state::<Store>().event("Vista de imagen: la página tardó en responder; se mostró igual");
+            }
+        });
 }
 #[tauri::command]
 pub async fn library_media_open(
@@ -573,8 +592,10 @@ pub fn library_media_window(window: tauri::WebviewWindow, action: String) -> Res
 #[tauri::command]
 pub async fn library_media_save(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     id: String,
 ) -> Result<Option<String>, String> {
+    library::require_library_view(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
         let item = library::rows(&app.state::<Store>())?
@@ -586,9 +607,12 @@ pub async fn library_media_save(
             .next()
             .ok_or("Archivo inexistente")?;
         authorized(&app, &source)?;
+        // Owned by the calling panel: an unowned dialog opens behind the always-on-top
+        // clipboard panel and saving a video looked like it did nothing.
         let picked = app
             .dialog()
             .file()
+            .set_parent(&window)
             .set_file_name(source.file_name().unwrap_or_default().to_string_lossy())
             .blocking_save_file();
         if let Some(picked) = picked {
@@ -602,7 +626,7 @@ pub async fn library_media_save(
     .map_err(|e| e.to_string())?
 }
 fn save_original_copy(source: &Path, target: &Path) -> Result<(), String> {
-    if !source.is_file(){return Err("La imagen original ya no existe".into());}
+    if !source.is_file(){return Err("El archivo original ya no existe".into());}
     // A differently cased Windows path or a symbolic link can still name the
     // original file. Never open that file for writing over itself.
     let same = source == target || fs::canonicalize(source).is_ok_and(|source|

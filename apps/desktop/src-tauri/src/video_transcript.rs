@@ -23,15 +23,18 @@ fn active_job(video: &Path) -> Result<bool, String> {
     Ok(ACTIVE_JOBS.lock().map_err(|_| "Transcripciones ocupadas")?.contains(&identity))
 }
 impl TranscriptJob {
-    fn claim(video: &Path) -> Result<Self, String> {
+    fn claim_locked(video: &Path) -> Result<Self, String> {
         let identity = job_identity(video);
-        let _guard = GATE.lock().map_err(|_| "Transcripciones ocupadas")?;
         let mut active = ACTIVE_JOBS.lock().map_err(|_| "Transcripciones ocupadas")?;
         if active.contains(&identity) {
             return Err("La transcripcion de este video ya esta en curso".into());
         }
         active.push(identity.clone());
         Ok(Self(identity))
+    }
+    fn claim(video: &Path) -> Result<Self, String> {
+        let _guard = GATE.lock().map_err(|_| "Transcripciones ocupadas")?;
+        Self::claim_locked(video)
     }
 }
 impl Drop for TranscriptJob {
@@ -103,14 +106,95 @@ fn with_selection_job<T>(video: &Path, work: impl FnOnce() -> Result<T, String>)
     let _job = TranscriptJob::claim(video)?;
     work()
 }
+fn is_missing_audio_stream_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("matches no streams")
+        || lower.contains("does not contain any stream")
+        || lower.contains("output file #0 does not contain any stream")
+}
+
+/// Extracts mono 16 kHz WAV segments from `video`'s first audio track.
+/// Returns `Ok(Vec::new())` when the video has no audio stream at all.
+fn extract_audio_segments(binary: &Path, video: &Path, root: &Path) -> Result<Vec<PathBuf>, String> {
+    use std::io::Read;
+    let mut command = crate::replay::command(binary);
+    command
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(video)
+        .args([
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "segment",
+            "-segment_time",
+            "300",
+        ])
+        .arg(root.join("speech-%04d.wav"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = (&mut pipe).take(16 * 1024).read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Tiempo agotado al extraer el audio del video".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stderr = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        if is_missing_audio_stream_error(&stderr) {
+            return Ok(Vec::new());
+        }
+        return Err("No se pudo extraer el audio del video".into());
+    }
+    let mut parts: Vec<_> = fs::read_dir(root)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "wav"))
+        .collect();
+    parts.sort();
+    Ok(parts)
+}
+
 fn transcribe_track(store:&Store,root:&Path,binary:&Path,video:&Path)->Result<(),String>{
     let settings:Settings=store.get("settings")?;let rules:Vec<Rule>=store.get("rules")?;
     fs::create_dir_all(root).map_err(|e|e.to_string())?;
     let result=(||{
-        let mut command=crate::replay::command(binary);
-        command.args(["-hide_banner","-loglevel","error","-y","-i"]).arg(video).args(["-map","0:a:0","-vn","-ar","16000","-ac","1","-c:a","pcm_s16le","-f","segment","-segment_time","300"]).arg(root.join("speech-%04d.wav")).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        crate::replay::run_command(&mut command,Duration::from_secs(60))?;
-        let mut parts:Vec<_>=fs::read_dir(&root).map_err(|e|e.to_string())?.filter_map(Result::ok).map(|entry|entry.path()).filter(|path|path.extension().is_some_and(|ext|ext=="wav")).collect();parts.sort();
+        let parts = extract_audio_segments(binary, video, root)?;
+        if parts.is_empty() {
+            return store.put(
+                &key(video),
+                &Transcript {
+                    status: "ready".into(),
+                    text: String::new(),
+                    timing_complete: true,
+                    ..Default::default()
+                },
+            );
+        }
         let mut texts=Vec::new();let mut cues=Vec::new();let mut offset=Some(0.);let mut complete=true;let mut approximate=false;
         for part in parts {
             let value=tauri::async_runtime::block_on(groq::request_segments(&part,&settings,&rules))?;
@@ -122,7 +206,9 @@ fn transcribe_track(store:&Store,root:&Path,binary:&Path,video:&Path)->Result<()
             offset=offset.zip(video_timing::wav_seconds(&part)).map(|(at,duration)|at+duration);
         }
         let text=texts.join("\n\n");let timing_approximate=complete&&approximate;
-        fs::write(video.with_extension("transcript.txt"),video_timing::render_timed(&text,&cues,complete,timing_approximate)).map_err(|e|e.to_string())?;
+        if !text.trim().is_empty() {
+            fs::write(video.with_extension("transcript.txt"),video_timing::render_timed(&text,&cues,complete,timing_approximate)).map_err(|e|e.to_string())?;
+        }
         store.put(&key(video),&Transcript{status:"ready".into(),text,cues,timing_complete:complete,timing_approximate,..Default::default()})
     })();
     let _=fs::remove_dir_all(root);
@@ -263,9 +349,10 @@ pub fn enqueue(store: &Store, video: &Path) -> Result<(), String> {
 }
 fn timed_part(value:&serde_json::Value,part:&Path,rules:&[Rule],settings:&Settings)->Result<TimedText,String> {
     let mut timed=video_timing::parse(value,rules,video_timing::wav_seconds(part))?;
-    // Codex/Claude return only text. Estimate usable, clearly-labelled cues from
+    // Local ASR and Codex/Claude return text. Estimate clearly-labelled cues from
     // the prepared WAV; providers with real timestamps keep them untouched.
-    if timed.cues.is_empty() && !timed.text.trim().is_empty() && !crate::stt_providers::supports_word_timestamps(settings) {
+    if timed.cues.is_empty() && !timed.text.trim().is_empty() && (settings.transcription_engine == "local"
+        || !crate::stt_providers::supports_word_timestamps(settings)) {
         timed.cues=video_timing::approximate(&timed.text,part);
         timed.approximate=!timed.cues.is_empty();
     }
@@ -592,6 +679,50 @@ fn transcript_action(app: tauri::AppHandle, path: String, action: String) -> Res
                 .map_err(|e| e.to_string())?;
             library::suppress_clipboard(&app);
         }
+        "transcribe" if active_job(&path)? => {}
+        "transcribe"
+            if (t.status.is_empty() || t.status == "error" || t.status == "processing")
+                && !active_job(&path)? =>
+        {
+            if !path.is_file() {
+                return Err("El archivo ya no existe".into());
+            }
+            let binary = crate::screen::ffmpeg(&app)?;
+            let root = app
+                .path()
+                .app_cache_dir()
+                .map_err(|e| e.to_string())?
+                .join("video-speech")
+                .join(uuid::Uuid::new_v4().to_string());
+            let job = TranscriptJob::claim_locked(&path)?;
+            t = Transcript {
+                status: "processing".into(),
+                ..Default::default()
+            };
+            store.put(&key(&path), &t)?;
+            let worker_app = app.clone();
+            let worker_path = path.clone();
+            std::thread::Builder::new()
+                .name("whispera-video-transcribe".into())
+                .spawn(move || {
+                    let _job = job;
+                    let store = worker_app.state::<Store>();
+                    if let Err(error) = transcribe_track(&store, &root, &binary, &worker_path) {
+                        let _ = store.event(&format!("Transcripcion de video: {error}"));
+                    }
+                })
+                .map_err(|e| {
+                    let _ = store.put(
+                        &key(&path),
+                        &Transcript {
+                            status: "error".into(),
+                            error: e.to_string(),
+                            ..Default::default()
+                        },
+                    );
+                    e.to_string()
+                })?;
+        }
         "retry" if t.status == "error" && !t.parts.is_empty() && !t.preparation_failed => {
             t.status = "pending".into();
             t.error.clear();
@@ -710,6 +841,19 @@ mod tests {
         let (files,_)=package(&store,&[video.clone()]).unwrap();let text=fs::read_to_string(&files[1]).unwrap();assert!(text.contains("00:00:02.545"));
         // Re-packaging must not strip the timestamps back to plain text.
         assert_eq!(text,fs::read_to_string(package(&store,&[video]).unwrap().0[1].clone()).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn local_video_uses_estimated_cues_even_with_a_saved_groq_profile() {
+        let root = root();
+        let wav = root.join("speech.wav");
+        tone_wave(&wav, &[(0.8, true), (1.2, false), (0.8, true)]);
+        let mut settings = Settings::default();
+        settings.transcription_engine = "local".into();
+        let value = serde_json::json!({"text":"Hola mundo. Segunda frase.","segments":[]});
+        let result = timed_part(&value, &wav, &[], &settings).unwrap();
+        assert!(result.approximate);
+        assert_eq!(result.cues.len(), 2);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1088,6 +1232,52 @@ mod tests {
         assert_eq!(reader.spec().channels, 1);
         assert_eq!(reader.duration(), 16000);
         assert!(pcm.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn video_without_audio_stream_finishes_ready_with_empty_text() {
+        assert!(is_missing_audio_stream_error("Stream map '0:a:0' matches no streams."));
+        assert!(is_missing_audio_stream_error("Output file #0 does not contain any stream"));
+        assert!(!is_missing_audio_stream_error("Invalid data found when processing input"));
+
+        let root = root();
+        let video = root.join("silent-video.mp4");
+        let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
+            "../node_modules/ffmpeg-static/ffmpeg.exe"
+        } else {
+            "../node_modules/ffmpeg-static/ffmpeg"
+        });
+        let mut command = crate::replay::command(&binary);
+        command
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=160x90:rate=10:duration=0.3",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+            ])
+            .arg(&video)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        crate::replay::run_command(&mut command, Duration::from_secs(30)).unwrap();
+
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        store.put("settings", &Settings::default()).unwrap();
+        store.put("rules", &Vec::<Rule>::new()).unwrap();
+        transcribe_track(&store, &root.join("extract"), &binary, &video).unwrap();
+        let result = get(&store, &video).unwrap();
+        assert_eq!(result.status, "ready");
+        assert!(result.text.is_empty());
+        assert!(result.error.is_empty());
+        assert!(!video.with_extension("transcript.txt").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

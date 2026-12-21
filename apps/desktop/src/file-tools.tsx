@@ -1,3 +1,4 @@
+import FilePreview from './settings/sections/FilePreview';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -68,9 +69,11 @@ export function useMediaDrop(onFile: (path: string) => void, onError: (error: st
   return { area, preview };
 }
 
-export function FileDropPrompt({ preview, browsing, onBrowse }: {
+export function FileDropPrompt({ preview, browsing, onBrowse, convert=false }: {
+  convert?:boolean;
   preview: readonly string[]; browsing: boolean; onBrowse: () => void;
 }) {
+  if(!native&&location.pathname.endsWith('/ajustes.html'))return <FilePreview convert={convert}/>;
   const dragging = preview.length > 0;
   const multiple = preview.length > 1;
   const draggedName = preview.length === 1 ? filename(preview[0]) : undefined;

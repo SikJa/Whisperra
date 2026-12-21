@@ -26,7 +26,10 @@ const applyData=(data:any)=>{
     if(d.kind==='image-collection')for(const image of d.images)withPreview(image,live);
   }
   for(const id of thumbs.keys())if(!live.has(id))thumbs.delete(id);
-  state={...data,settings:{...state.settings,...(data.settings||{})}};
+  state={...data,settings:{...state.settings,...(data.settings||{}),
+    language:'es',hoverActivation:false,showEdgeLocationHint:false,showCopyIndicator:false,
+    movePastedToTop:true,soundEffects:true,reduceMotion:true,backgroundColor:'#18181b'
+  }};
   emit('Items',data.items);
   if(!holdsSettings())emit('Settings',state.settings);
   return state;
@@ -34,7 +37,7 @@ const applyData=(data:any)=>{
 const refresh=()=>{const next=refreshQueue.then(async()=>{const data=await invoke('library_state',{revision:state.revision||null});if(data.unchanged)return state;return applyData(data);});refreshQueue=next.catch(()=>{});return next;};
 const act=async(action:string,id:string|null=null,value:any=null)=>{const result=await invoke('library_action',{action,id,value});if(result&&Array.isArray(result.items)){applyData(result);}else{await refresh();}return result;};
 const reqAction=async(action:string,req:any)=>act(action,req.id,req);
-const api:any={loadState:refresh,getUpdateState:async()=>null,setPinned:(id:string,pinned:boolean)=>act('pin',id,pinned).then(()=>state.items),deleteItem:(id:string)=>act('delete',id).then(()=>state.items),deleteBatchItems:async(ids:string[])=>{if(ids.length)await act('delete-batch',null,ids);return state.items;},clearItems:()=>act('clear').then(()=>state.items),getFullText:async(id:string)=>state.items.find((i:any)=>i.id===id)?.data.text||'',copyItem:(id:string)=>act('copy',id),pasteItem:(id:string)=>act('paste',id).catch(e=>{toast(String(e));}),copySubitem:(req:any)=>reqAction('copy',req),pasteSubitem:(req:any)=>reqAction('paste',req).catch(e=>{toast(String(e));}),pasteEmoji:async()=>false,removeSubitem:async()=>{toast('Separá el elemento antes de eliminarlo.');return false;},splitItem:(req:any)=>act('split',req.id,req).then(()=>true),mergeItems:async(a:string,b:string)=>{try{await act('merge',a,b);return{ok:true};}catch(e){toast(String(e));return{ok:false,reason:'incompatible'};}},addFiles:(paths:string[])=>act('add',null,paths).then(()=>state.items),addItemData:async()=>{toast('Usá el portapapeles o el selector nativo.');return state.items;},updateSettings:async(patch:any)=>{const settings=await act('settings',null,patch);return{...state.settings,...settings};},refreshLaunchAtLogin:async()=>state.settings,getDisplays:async()=>[{id:1,bounds:{x:0,y:0,width:innerWidth,height:innerHeight},isPrimary:true,isCurrent:true,label:'Monitor actual'}],setInteractive:async()=>{},setPreviewMode:async()=>{},pauseHotkey:async()=>{},focusWindow:async()=>{},setInternalDrag:()=>{},broadcastTutorialStep:()=>{},prestageDrag:()=>{},startDrag:(req:any)=>{if(req.imageId||req.paths){toast('Separá primero el subelemento para arrastrarlo.');return;}void invoke('library_drag',{id:req.id}).catch(e=>toast(String(e))).finally(()=>emit('DragEnd'));},revealFile:async()=>{toast('Abrir ubicación todavía no conectado.');return false;},minimizeWindow:()=>invoke('library_toggle'),quitApp:()=>invoke('library_toggle'),checkForUpdatesManual:async()=>({status:'error',error:'El actualizador de Whispera todavía no está configurado.'}),installUpdate:async()=>toast('Actualizador de Whispera pendiente'),startUpdateDownload:async()=>toast('Actualizador de Whispera pendiente')};
+const api:any={loadState:refresh,getUpdateState:async()=>null,setPinned:(id:string,pinned:boolean)=>act('pin',id,pinned).then(()=>state.items),deleteItem:(id:string)=>act('delete',id).then(()=>state.items),deleteBatchItems:async(ids:string[])=>{if(ids.length)await act('delete-batch',null,ids);return state.items;},clearItems:()=>act('clear').then(()=>state.items),getFullText:async(id:string)=>state.items.find((i:any)=>i.id===id)?.data.text||'',copyItem:(id:string)=>act('copy',id),pasteItem:(id:string)=>act('paste',id).catch(e=>{toast(String(e));}),copySubitem:(req:any)=>reqAction('copy',req),pasteSubitem:(req:any)=>reqAction('paste',req).catch(e=>{toast(String(e));}),pasteEmoji:async()=>false,removeSubitem:async()=>{toast('Separá el elemento antes de eliminarlo.');return false;},splitItem:(req:any)=>act('split',req.id,req).then(()=>true),mergeItems:async(a:string,b:string)=>{try{await act('merge',a,b);return{ok:true};}catch(e){toast(String(e));return{ok:false,reason:'incompatible'};}},addFiles:(paths:string[])=>act('add',null,paths).then(()=>state.items),addItemData:async()=>{toast('Usá el portapapeles o el selector nativo.');return state.items;},updateSettings:async(patch:any)=>{const settings=await act('settings',null,patch);return {...settings,...state.settings};},refreshLaunchAtLogin:async()=>state.settings,getDisplays:async()=>[{id:1,bounds:{x:0,y:0,width:innerWidth,height:innerHeight},isPrimary:true,isCurrent:true,label:'Monitor actual'}],setInteractive:async()=>{},setPreviewMode:async()=>{},pauseHotkey:async()=>{},focusWindow:async()=>{},setInternalDrag:()=>{},broadcastTutorialStep:()=>{},prestageDrag:()=>{},startDrag:(req:any)=>{if(req.imageId||req.paths){toast('Separá primero el subelemento para arrastrarlo.');return;}void invoke('library_drag',{id:req.id}).catch(e=>toast(String(e))).finally(()=>emit('DragEnd'));},revealFile:async()=>{toast('Abrir ubicación todavía no conectado.');return false;},minimizeWindow:()=>invoke('library_toggle'),quitApp:()=>invoke('library_toggle'),checkForUpdatesManual:async()=>({status:'error',error:'El actualizador de Whispera todavía no está configurado.'}),installUpdate:async()=>toast('Actualizador de Whispera pendiente'),startUpdateDownload:async()=>toast('Actualizador de Whispera pendiente')};
 for(const name of ['Items','Settings','Toggle','OpenSettings','DragEnd','InternalDrop','CursorEdge','Toast','CopyFlare','TutorialStep','UpdateAvailable','UpdateProgress','UpdateDownloaded'])api['on'+name]=(fn:Function)=>subscribe(name,fn);
 window.edge=api;
 (window as any).__previewFiles=new Proxy({}, {get:(_,path)=>{
@@ -141,18 +144,31 @@ const scheduleSurfaceSync=()=>{
   syncRaf=requestAnimationFrame(()=>{syncRaf=0;if(useStore.getState().open)void surface.sync().catch(surfaceError);});
 };
 let surfaceObservers: { disconnect(): void }[] = [];
+// Flyouts are portaled to <body> and enter with a scale/translate animation, so the region
+// measured mid-animation is smaller than the settled one. Watch <body> and resync once the
+// motion and media layout settle.
+let trailingSync:ReturnType<typeof setTimeout>|undefined;
+const scheduleTrailingSync=()=>{
+  scheduleSurfaceSync();
+  if(trailingSync)clearTimeout(trailingSync);
+  trailingSync=setTimeout(()=>{trailingSync=undefined;scheduleSurfaceSync();},320);
+};
+const settleEvents=['animationend','transitionend','loadedmetadata','resize'] as const;
 const startSurfaceObservers=()=>{
   if(surfaceObservers.length)return;
   const rootEl=document.getElementById('root');
   if(!rootEl)return;
-  const mo=new MutationObserver(scheduleSurfaceSync);
-  mo.observe(rootEl,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style']});
+  const mo=new MutationObserver(scheduleTrailingSync);
+  mo.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style']});
   const ro=new ResizeObserver(scheduleSurfaceSync);
   ro.observe(rootEl);
-  surfaceObservers=[mo,ro];
+  settleEvents.forEach(type=>document.addEventListener(type,scheduleTrailingSync,true));
+  const events={disconnect:()=>settleEvents.forEach(type=>document.removeEventListener(type,scheduleTrailingSync,true))};
+  surfaceObservers=[mo,ro,events];
 };
 const stopSurfaceObservers=()=>{
   if(syncRaf){cancelAnimationFrame(syncRaf);syncRaf=0;}
+  if(trailingSync){clearTimeout(trailingSync);trailingSync=undefined;}
   surfaceObservers.forEach(o=>o.disconnect());
   surfaceObservers=[];
 };

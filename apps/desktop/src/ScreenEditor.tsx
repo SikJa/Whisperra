@@ -52,12 +52,17 @@ function shortcut(e: KeyboardEvent): Action | undefined {
   }
   if (key === 'escape') return { action: 'escape' };
   if (key === 'delete') return { action: e.shiftKey ? 'clear' : 'delete' };
+  // Number row picks tools in dock order (1 = puntero … 8 = difuminado), all within
+  // reach of the left hand; letters keep working as before.
+  const digit = /^(Digit|Numpad)([1-8])$/.exec(e.code);
+  if (digit && !e.altKey && !e.shiftKey) return { action: 'tool', value: tools[Number(digit[2]) - 1][0] };
   const tool = tools.find(t => t[3].toLowerCase() === key);
   if (tool && !e.altKey) return { action: 'tool', value: tool[0] };
 }
-function useContext() {
+function useContext(enabled = true) {
   const [context, setContext] = useState<Context>();
   useEffect(() => {
+    if (!enabled) return;
     let alive = true, revision = 0; let remove: UnlistenFn | undefined;
     void (async () => {
       const unlisten = await listen<Context|null>('screen-editor-reset', e => { revision++; if (alive) setContext(e.payload??undefined); });
@@ -67,22 +72,26 @@ function useContext() {
       if (alive && revision === requested) setContext(current??undefined);
     })().catch(() => {});
     return () => { alive = false; remove?.(); };
-  }, []);
+  }, [enabled]);
   return context;
 }
 /** While the frame is shrunk, this window still shows the previous area until release:
  * dim what now falls outside the frame, like the frozen desktop around it. */
-function InkCropDim({id}:{id:string}) {
+function InkCropDim({id,offset}:{id:string;offset?:{x:number;y:number}}) {
   const [crop,setCrop]=useState<{x:number;y:number;width:number;height:number}|null>(null);
   useEffect(()=>{
     let alive=true;let remove:UnlistenFn|undefined;
     void listen<typeof crop>('screen-ink-crop',e=>{if(alive)setCrop(e.payload);}).then(off=>{if(alive)remove=off;else off();});
     return()=>{alive=false;remove?.();};
   },[id]);
-  return crop?<div className="screen-ink-dim" style={{left:crop.x,top:crop.y,width:crop.width,height:crop.height,borderRadius:Math.min(14,crop.width/2,crop.height/2)}}/>:null;
+  return crop?<div className="screen-ink-dim" style={{left:(offset?.x??0)+crop.x,top:(offset?.y??0)+crop.y,width:crop.width,height:crop.height,borderRadius:Math.min(14,crop.width/2,crop.height/2)}}/>:null;
 }
-export function ScreenInk() { const context = useContext(); return context ? <><Ink key={context.id} context={context} />{context.kind==='image'&&<InkCropDim key={context.id+'-crop'} id={context.id}/>}</> : null; }
-function Ink({ context }: { context: Context }) {
+export function ScreenInk({ context: propContext, embedded = false }: { context?: Context; embedded?: boolean } = {}) {
+  const loaded = useContext(!propContext);
+  const context = propContext ?? loaded;
+  return context ? <><Ink key={context.id} context={context} embedded={embedded} />{context.kind==='image'&&<InkCropDim key={context.id+'-crop'} id={context.id} offset={embedded?context.rect:undefined}/>}</> : null;
+}
+function Ink({ context, embedded = false }: { context: Context; embedded?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null), background = useRef<HTMLImageElement | null>(null);
   const fullBackground=useRef(false);
   const [inkLayer]=useState(()=>new InkLayer());
@@ -285,8 +294,22 @@ function Ink({ context }: { context: Context }) {
     try { localStorage.setItem('whispera.ink.v1',JSON.stringify(options)); } catch { /* Storage is optional. */ }
     void invoke('screen_editor_feedback',{ id:context.id,feedback:{ tool,...options,canUndo:!!history.current.past.length,canRedo:!!history.current.future.length,count:history.current.present.length,busy,error } }).catch(() => {});
   }, [version,tool,options,busy,error,context.id]);
-  const point = (e: React.PointerEvent) => ({ x:Math.max(0,Math.min(context.width,e.clientX)),y:Math.max(0,Math.min(context.height,e.clientY)) });
-  return <div className="screen-ink" data-tool={tool} data-session={context.id} data-kind={context.kind}>
+  const point = (e: React.PointerEvent) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { x:Math.max(0,Math.min(context.width,e.clientX - r.left)),y:Math.max(0,Math.min(context.height,e.clientY - r.top)) };
+  };
+  const inkStyle: CSSProperties | undefined = embedded && context.rect
+    ? {
+        left: context.rect.x,
+        top: context.rect.y,
+        width: context.width,
+        height: context.height,
+        right: 'auto',
+        bottom: 'auto',
+        pointerEvents: context.kind === 'video' && tool === 'pointer' ? 'none' : 'auto',
+      }
+    : undefined;
+  return <div className="screen-ink" style={inkStyle} data-tool={tool} data-session={context.id} data-kind={context.kind} data-embedded={embedded || undefined}>
     {context.kind==='video'&&<EscNotice/>}
     {context.kind==='image'&&!context.rect&&<CaptureFrame className="screen-image-frame" width={context.width} height={context.height} color={context.frame_color}/>}
     <canvas ref={canvas} style={context.kind === 'image' ? {borderRadius:Math.min(14,context.width/2,context.height/2)} : undefined} aria-label={context.kind === 'image' ? 'Editar captura' : 'Dibujar sobre video'} width={Math.round(context.width*context.scale)} height={Math.round(context.height*context.scale)}
@@ -533,23 +556,23 @@ function Toolbar({ context }: { context:Context }) {
     <>
       {dock.grip('herramientas')}
       {tools.map(([name, iconName, label, key]) => name === 'rectangle' ? (
-        <button key={name} title="Rectángulo (clic de nuevo o clic derecho para otras formas)" aria-label="Formas" aria-expanded={panel==='shapes'&&!closing} aria-pressed={isShape(feedback.tool)} disabled={feedback.busy}
+        <button key={name} title="Formas · 5 o R (clic de nuevo para elegir otra forma)" aria-label="Formas" aria-expanded={panel==='shapes'&&!closing} aria-pressed={isShape(feedback.tool)} disabled={feedback.busy}
           onClick={e=>{ if(!isShape(feedback.tool)){ void send({action:'tool',value:shape}); } else { void openPanel('shapes',e.currentTarget); } }}
           onContextMenu={e=>{ e.preventDefault(); void openPanel('shapes',e.currentTarget); }}>
           <CaptureIcon set={WHISPERA_ICONS.rectangle} name="rectangle" size={16}/>
         </button>
       ) : name === 'text' ? (
-        <button key={name} title="Texto (T · clic de nuevo para tipografía)" aria-label={label} aria-expanded={panel==='fonts'&&!closing} aria-pressed={feedback.tool==='text'} disabled={feedback.busy}
+        <button key={name} title="Texto · 7 o T (clic de nuevo para la tipografía)" aria-label={label} aria-expanded={panel==='fonts'&&!closing} aria-pressed={feedback.tool==='text'} disabled={feedback.busy}
           onClick={e=>{ if(feedback.tool!=='text'){ void send({action:'tool',value:'text'}); } else { void openPanel('fonts',e.currentTarget); } }}
           onContextMenu={e=>{ e.preventDefault(); void openPanel('fonts',e.currentTarget); }}>
           <CaptureIcon set={WHISPERA_ICONS.text} name="text" size={16}/>
         </button>
       ) : (
-        <button key={name} title={`${label} (${key})`} aria-label={label} aria-pressed={feedback.tool===name} disabled={feedback.busy} onClick={()=>void send({action:'tool',value:name})}>
+        <button key={name} title={`${label} · ${tools.findIndex(t=>t[0]===name)+1} o ${key}`} aria-label={label} aria-pressed={feedback.tool===name} disabled={feedback.busy} onClick={()=>void send({action:'tool',value:name})}>
           <CaptureIcon set={WHISPERA_ICONS[iconName]} name={iconName} size={16}/>
         </button>
       ))}
-      <button title={`Deshacer (${commandKey}+Z)`} aria-label="Deshacer" disabled={!feedback.canUndo||feedback.busy} onClick={()=>void send({action:'undo'})}>
+      <button title={`Deshacer · ${commandKey}+Z (funciona siempre que haya dibujos)`} aria-label="Deshacer" disabled={!feedback.canUndo||feedback.busy} onClick={()=>void send({action:'undo'})}>
         <CaptureIcon set={WHISPERA_ICONS.undo} name="undo" size={15}/>
       </button>
       <button aria-label="Elegir color" title="Color del trazo" aria-expanded={panel==='color'&&!closing} onClick={e=>void openPanel('color',e.currentTarget)}>

@@ -1,0 +1,45 @@
+/* Live recorder preview for Apariencia. Composite-only motion (transform/opacity). */
+.lp-stage{
+  --lp-gap:44px;
+  position:relative;display:grid;place-items:center;width:100%;height:290px;overflow:hidden;
+  border-radius:14px;background:radial-gradient(60% 70% at 50% 50%,rgb(255 255 255 / .05),transparent 70%),rgb(255 255 255 / .025);
+}
+.lp-rig{
+  position:relative;width:152px;height:128px;
+  --sx:calc(var(--lp-scale,1) * -26px);--sy:0px;
+  /* Shift the folder away from its controls so the whole group stays centered. */
+  transform:translate(var(--sx),var(--sy)) scale(var(--lp-scale,1));
+  transition:transform 180ms var(--ease-smooth-out,cubic-bezier(.22,1,.36,1));
+}
+.lp-folder{display:grid;place-items:center;width:100%;height:100%;grid-template-columns:0;grid-template-rows:0;align-content:center;justify-content:center}
+/* The viewBox reserves room above and below the folder so raised papers paint inside
+   the SVG box: painting outside it left ghost stripes while the rig was rescaled. */
+.lp-folder>svg{width:152px;height:auto;grid-area:1/1}
+.lp-folder[data-artwork=metallic]>*{width:321px;height:270px;flex:none;transform:scale(.62)}
+.lp-paper{
+  transform:translateY(0);
+  transition:transform 360ms var(--ease-bounce,cubic-bezier(.34,1.36,.64,1));
+}
+.lp-paper[data-up=true]{transform:translateY(-34px)}
+
+.lp-control{
+  --x:108px;--y:calc((var(--lp-i) - 1) * var(--lp-gap));
+  position:absolute;left:50%;top:50%;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;
+  color:var(--lp-ink);background:color-mix(in srgb,var(--lp-fill) 88%,white);
+  box-shadow:0 1px 2px rgb(0 0 0 / .28),0 0 0 1px rgb(0 0 0 / .14),inset 0 1px 0 rgb(255 255 255 / .3);
+  transform:translate(calc(-50% + var(--x)),calc(-50% + var(--y)));
+  transition:transform 420ms var(--ease-smooth-out,cubic-bezier(.22,1,.36,1));
+  transition-delay:calc(var(--lp-i) * var(--duration-stagger,40ms));
+}
+.lp-control svg{width:15px;height:15px}
+.lp-rig[data-placement=left]{--sx:calc(var(--lp-scale,1) * 26px)}
+.lp-rig[data-placement=top]{--sx:0px;--sy:calc(var(--lp-scale,1) * 26px)}
+.lp-rig[data-placement=bottom]{--sx:0px;--sy:calc(var(--lp-scale,1) * -26px)}
+.lp-rig[data-placement=left] .lp-control{--x:-108px}
+.lp-rig[data-placement=top] .lp-control{--x:calc((var(--lp-i) - 1) * var(--lp-gap));--y:-106px}
+.lp-rig[data-placement=bottom] .lp-control{--x:calc((var(--lp-i) - 1) * var(--lp-gap));--y:98px}
+
+@media (prefers-reduced-motion: reduce){
+  .lp-rig,.lp-paper,.lp-control{transition:none}
+}
+@media (max-height:700px){.lp-stage{height:250px}}

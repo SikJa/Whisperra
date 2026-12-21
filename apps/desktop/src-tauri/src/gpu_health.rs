@@ -100,6 +100,14 @@ fn adapters() -> &'static [AdapterInfo] {
     ADAPTERS.get_or_init(query_adapters)
 }
 
+/// Primary hardware GPU display name as reported by the OS (DXGI on Windows, Metal on macOS).
+pub fn primary_gpu_name() -> String {
+    adapters()
+        .first()
+        .map(|a| a.name.trim().to_string())
+        .unwrap_or_default()
+}
+
 #[cfg(windows)]
 fn query_adapters() -> Vec<AdapterInfo> {
     use windows::core::Interface;

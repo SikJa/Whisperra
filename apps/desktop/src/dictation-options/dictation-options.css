@@ -1,0 +1,30 @@
+.dictation-options { display: contents; }
+.dictation-hotkey { display: flex; align-items: flex-start; gap: 6px; width: 260px; max-width: 56%; flex-shrink: 0; }
+.dictation-hotkey .hotkey-field { flex: 1; width: auto; max-width: 100%; }
+.dictation-rules { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; }
+.dictation-rule {
+  display: flex; flex-direction: column; gap: 10px; padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--app-ink, #f4f3ef) 10%, transparent);
+  border-radius: 12px; background: color-mix(in srgb, var(--app-ink, #f4f3ef) 3%, transparent);
+}
+.dictation-rule[data-enabled="false"] { opacity: .62; }
+.dictation-rule-head { display: flex; align-items: center; gap: 10px; }
+.dictation-rule-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--app-ink, #f4f3ef); }
+.dictation-rule-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; }
+.dictation-rule-fields label, .dictation-rule-select { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--app-muted, #96969e); }
+.dictation-rule-select { align-items: flex-start; }
+.dictation-rule-select .whispera-select, .dictation-rule-select .whispera-select-trigger { width: 100%; }
+.dictation-rule-fields input {
+  min-height: 34px; padding: 0 10px; border-radius: 9px; font: inherit; font-size: 13px;
+  color: var(--app-ink, #f4f3ef); background: color-mix(in srgb, var(--app-ink, #f4f3ef) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--app-ink, #f4f3ef) 12%, transparent);
+}
+.dictation-rule-fields input:focus-visible { outline: 2px solid var(--ring, #c6b3e6); outline-offset: 1px; }
+.dictation-rule-fields input[aria-invalid="true"] { border-color: color-mix(in srgb, #f87171 60%, transparent); }
+.dictation-rule-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.dictation-problem { margin: 0; font-size: 12px; color: #fca5a5; }
+.dictation-last { margin-top: 12px; }
+@media (max-width: 540px) {
+  .dictation-hotkey { width: 100%; max-width: 100%; }
+  .dictation-rule-fields { grid-template-columns: minmax(0, 1fr); }
+}

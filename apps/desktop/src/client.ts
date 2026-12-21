@@ -47,12 +47,16 @@ export type MemoryStats = {
   systemTotalMb: number;
   systemAvailableMb: number;
   lowMemory: boolean;
+  cpuPercent?: number;
+  gpuLabel?: string;
+  gpuPercent?: number;
+  gpuMemoryMb?: number;
 };
-export type Settings = { model: string; language: string; hotkey: string; color: string; pattern: "wave" | "stairs"; placement: "right" | "left" | "top" | "bottom"; autoCopy: boolean; autoPaste: boolean; soundTheme: string; sounds: boolean; recorderScale: number; dictationArtwork?: "original" | "metallic" | "realistic"; metallicColor?: string; metallicOriginal?: boolean; artworkColors?: Record<string, string>; appTheme?: string; appBackground?: string; appBackgroundImage?: string; appBackgroundDim?: number; trimSilence: boolean; watchdog: boolean; incrementalTranscription: boolean; microphone?: string; transcriptionEngine?: "groq" | "cloud" | "local"; localModel?: string; modelsDir?: string; activeSttProfile?: string; sttProfiles?: SttProfile[]; spokenFormatting?: boolean; autoStopSecs?: number; lowMemoryMode?: boolean; smartPauseChunking?: boolean; dictationAudioRetentionHours?: number; dictationTextRetentionDays?: number; storageQuotaMb?: number };
+export type Settings = { model: string; language: string; hotkey: string; color: string; pattern: "wave" | "stairs"; placement: "right" | "left" | "top" | "bottom"; autoCopy: boolean; autoPaste: boolean; soundTheme: string; sounds: boolean; soundVolume?: number; recorderScale: number; dictationArtwork?: "original" | "metallic" | "realistic"; metallicColor?: string; metallicOriginal?: boolean; artworkColors?: Record<string, string>; appTheme?: string; appBackground?: string; appBackgroundImage?: string; appBackgroundDim?: number; trimSilence: boolean; watchdog: boolean; incrementalTranscription: boolean; microphone?: string; transcriptionEngine?: "groq" | "cloud" | "local"; localModel?: string; modelsDir?: string; activeSttProfile?: string; sttProfiles?: SttProfile[]; spokenFormatting?: boolean; autoStopSecs?: number; lowMemoryMode?: boolean; smartPauseChunking?: boolean; dictationAudioRetentionHours?: number; dictationTextRetentionDays?: number; storageQuotaMb?: number };
 export type Rule = { id: string; source: string; target: string; enabled: boolean };
 export type Transcript = { id: string; timestamp: string; text: string };
 export type Snapshot = { settings: Settings; rules: Rule[]; history: Transcript[]; keyConfigured: boolean; logs: string[]; native: boolean };
-const defaults: Snapshot = { settings: { model: "whisper-large-v3-turbo", language: "es", hotkey: "|", color: "#000000", pattern: "wave", placement: "right", autoCopy: true, autoPaste: true, soundTheme: 'cristal', sounds: true, recorderScale: .85, dictationArtwork: "original", metallicColor: "#ffffff", metallicOriginal: true, artworkColors: {}, appTheme:DEFAULT_APP_THEME, appBackground:DEFAULT_APP_BACKGROUND, appBackgroundImage:BUNDLED_WALLPAPER, appBackgroundDim:74, trimSilence: true, watchdog: true, incrementalTranscription: true, microphone: "", transcriptionEngine: "groq", localModel: "parakeet-v3", modelsDir: "", activeSttProfile: "groq", sttProfiles: [], spokenFormatting: false, autoStopSecs: 0, lowMemoryMode: false, smartPauseChunking: true, dictationAudioRetentionHours: 48, dictationTextRetentionDays: 30, storageQuotaMb: 2048 }, rules: [], history: [], keyConfigured: false, logs: [], native: false };
+const defaults: Snapshot = { settings: { model: "whisper-large-v3-turbo", language: "es", hotkey: "|", color: "#000000", pattern: "wave", placement: "right", autoCopy: true, autoPaste: true, soundTheme: 'cristal', sounds: true, soundVolume: 0.7, recorderScale: .85, dictationArtwork: "original", metallicColor: "#ffffff", metallicOriginal: true, artworkColors: {}, appTheme:DEFAULT_APP_THEME, appBackground:DEFAULT_APP_BACKGROUND, appBackgroundImage:BUNDLED_WALLPAPER, appBackgroundDim:74, trimSilence: true, watchdog: true, incrementalTranscription: true, microphone: "", transcriptionEngine: "groq", localModel: "parakeet-v3", modelsDir: "", activeSttProfile: "groq", sttProfiles: [], spokenFormatting: false, autoStopSecs: 0, lowMemoryMode: false, smartPauseChunking: true, dictationAudioRetentionHours: 48, dictationTextRetentionDays: 30, storageQuotaMb: 2048 }, rules: [], history: [], keyConfigured: false, logs: [], native: false };
 let preview: Snapshot = structuredClone(defaults);
 try {
   const stored=localStorage.getItem("whispera-v2-preview");
@@ -145,4 +149,68 @@ export async function memoryReleaseIdle(): Promise<MemoryStats | null> {
   if (!native) return null;
   const res = await invoke<MemoryStats>("memory_release_idle");
   return res ?? null;
+}
+
+// Dictation delivery options (clipboard restoration, extra shortcuts, per-mode and
+// per-app/site rules). Additive: stored apart from `Settings`.
+export type PasteKeys = "ctrlV" | "ctrlShiftV" | "shiftInsert";
+export type ModeChoice = "inherit" | "paste" | "copy";
+export type DictationMode = "toggle" | "hold" | "send" | "edit" | "repeat";
+export type AppRule = {
+  id: string; enabled: boolean; label: string; app: string; site: string;
+  delivery: "inherit" | "paste" | "copy" | "none";
+  pasteKeys: "inherit" | PasteKeys;
+  clipboard: "inherit" | "keep" | "restore";
+  allowSend: boolean;
+};
+export type DictationOptions = {
+  version: number; restoreClipboard: boolean; restoreDelayMs: number; notifyDeliveryFailure: boolean;
+  holdHotkey: string; sendHotkey: string; editHotkey: string; pasteLastHotkey: string; copyLastHotkey: string;
+  terminalCompat: boolean; allowSendInTerminals: boolean;
+  modes: Record<DictationMode, ModeChoice>; rules: AppRule[];
+};
+export type DictationDelivery = {
+  at: number; mode: DictationMode; outcome: "pasted" | "sent" | "copied" | "saved" | "failed";
+  message: string; rule: string | null; keys: PasteKeys | null; app: string | null; site: string | null;
+};
+export type DictationStatus = {
+  platform: "windows" | "macos"; clipboardRestoreSupported: boolean; appRulesSupported: boolean;
+  editSupported: boolean; sendSupported: boolean; recoverySecondsLeft: number | null;
+  clipboardLast: string | null; clipboardPartial: boolean; last: DictationDelivery | null;
+};
+export const defaultDictationOptions: DictationOptions = {
+  version: 1, restoreClipboard: false, restoreDelayMs: 1000, notifyDeliveryFailure: true,
+  holdHotkey: "", sendHotkey: "", editHotkey: "", pasteLastHotkey: "", copyLastHotkey: "",
+  terminalCompat: true, allowSendInTerminals: false,
+  modes: { toggle: "inherit", hold: "inherit", send: "paste", edit: "paste", repeat: "paste" }, rules: [],
+};
+const DICTATION_PREVIEW_KEY = "whispera-v2-dictation-options";
+function previewDictationOptions(): DictationOptions {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DICTATION_PREVIEW_KEY) || "null");
+    if (saved) return { ...defaultDictationOptions, ...saved, modes: { ...defaultDictationOptions.modes, ...saved.modes } };
+  } catch { /* Invalid preview storage falls back to defaults. */ }
+  return structuredClone(defaultDictationOptions);
+}
+export async function dictationOptions(): Promise<DictationOptions> {
+  if (!native) return previewDictationOptions();
+  const value = await invoke<DictationOptions>("dictation_options_get");
+  return { ...defaultDictationOptions, ...value, modes: { ...defaultDictationOptions.modes, ...value?.modes } };
+}
+export async function saveDictationOptions(options: DictationOptions): Promise<DictationOptions> {
+  if (!native) { try { localStorage.setItem(DICTATION_PREVIEW_KEY, JSON.stringify(options)); } catch { /* Optional preview persistence. */ } return structuredClone(options); }
+  await finishHotkeyCapture();
+  return invoke<DictationOptions>("dictation_options_save", { options });
+}
+export async function dictationStatus(): Promise<DictationStatus | null> {
+  if (!native) return null;
+  return (await invoke<DictationStatus>("dictation_options_status")) ?? null;
+}
+export async function recoverDictationClipboard(): Promise<void> {
+  if (!native) throw Error("Solo disponible en la app nativa.");
+  await invoke("dictation_clipboard_recover");
+}
+export async function copyLastDictation(): Promise<void> {
+  if (!native) throw Error("Solo disponible en la app nativa.");
+  await invoke("dictation_copy_last");
 }

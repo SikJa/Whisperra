@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Play, Film } from 'lucide-react';
 import '../styles/media-tools.css';
-import VideoTranscript from './VideoTranscript';
 
 const pending = new Map<string, Promise<any>>();
 // Resolved posters render synchronously on remount (tab switches) instead of flashing a placeholder.
@@ -14,11 +13,12 @@ export function VideoTile({ path }: { path: string }) {
     if (native) {
       const known = resolved.get(path);
       if (known) { setMetadata(known); return; }
-      if (!pending.has(path)) pending.set(path, native.invoke('library_media_info', { path }).catch(() => null));
+      if (!pending.has(path)) pending.set(path, native.invoke('library_media_info', { path }).catch(() => null).finally(() => pending.delete(path)));
       pending.get(path)!.then(value => {
         if (!value) return;
         const next = { ...value, poster: native.convertFileSrc(value.previewPath, 'asset') };
         resolved.set(path, next);
+        if (resolved.size > 64) resolved.delete(resolved.keys().next().value!);
         if (active) setMetadata(next);
       });
     }
@@ -28,7 +28,6 @@ export function VideoTile({ path }: { path: string }) {
   return <div className="wh-video-tile">
     {metadata?.poster ? <img src={metadata.poster} alt="" draggable={false}/> : native ? <Film className="wh-video-placeholder" size={28}/> : <video src={(window as any).__previewFiles?.[path]} muted preload="metadata" onLoadedMetadata={e => setMetadata({duration:e.currentTarget.duration})}/>}
     <span className="wh-video-play"><Play size={17} fill="currentColor"/></span>
-    <VideoTranscript path={path} compact/>
     {metadata?.duration != null && <span className="wh-video-time">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2,'0')}</span>}
   </div>;
 }

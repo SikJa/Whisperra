@@ -16,14 +16,21 @@ const names: Record<string,string> = {
   arrowup:'↑', arrowdown:'↓', arrowleft:'←', arrowright:'→',
   equal:'=', minus:'−', comma:',', period:'.', slash:'/', backslash:'\\',
   semicolon:';', quote:"'", backquote:'`', bracketleft:'[', bracketright:']',
-  printscreen:'Impr Pant',
+  printscreen:'Impr Pant', intlbackslash:'<',
 };
 export function formatHotkey(value: string) {
+  if(value==='+')return '+';
+  if(value==='Shift+Super+F23')return 'Copilot';
   return value.split('+').map(part => names[part.toLowerCase()] ?? part.replace(/^Key|^Digit/i,'').toUpperCase()).join(' + ');
 }
 export function modifiers(e: Pick<KeyboardEvent,'ctrlKey'|'altKey'|'shiftKey'|'metaKey'>) {
   return [e.ctrlKey&&'Control',e.altKey&&'Alt',e.shiftKey&&'Shift',e.metaKey&&'Super'].filter(Boolean) as string[];
 }
+// Chromium may omit code for a layout-specific key or deliver only its keyup.
+const oemCodes:Record<number,string>={
+  186:'Semicolon',187:'Equal',188:'Comma',189:'Minus',190:'Period',191:'Slash',
+  192:'Backquote',219:'BracketLeft',220:'Backslash',221:'BracketRight',222:'Quote',226:'IntlBackslash',
+};
 export function eventHotkey(e: KeyboardEvent): string | undefined {
   if (e.isComposing || e.repeat || e.getModifierState('AltGraph')) return;
   const held = modifiers(e);
@@ -34,6 +41,10 @@ export function eventHotkey(e: KeyboardEvent): string | undefined {
   // macOS maps physical codes explicitly; modified combinations retain their
   // existing named-key representation.
   let code=e.code;
+  if(!isMac){
+    if((!code||code==='Unidentified')&&!held.length&&['|','º','¬','`'].includes(e.key))return e.key;
+    if(oemCodes[e.keyCode]&&(!code||code==='Unidentified'||e.key==='Dead'||held.length))code=oemCodes[e.keyCode];
+  }
   // Virtual/accessibility keyboards may omit the scan code. Keep physical codes
   // authoritative and only recover keys with an unambiguous native equivalent.
   if (!code || code === 'Unidentified') {
@@ -42,6 +53,6 @@ export function eventHotkey(e: KeyboardEvent): string | undefined {
     else if (e.key === ' ') code='Space';
     else if (/^(F([1-9]|1[0-9]|2[0-4])|Enter|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|CapsLock|NumLock|ScrollLock|PrintScreen|Pause)$/.test(e.key)) code=e.key;
   }
-  if (!/^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-9]|2[0-4])|Numpad([0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter|Equal)|Space|Enter|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|Backquote|Backslash|Bracket(Left|Right)|Comma|Equal|Minus|Period|Quote|Semicolon|Slash|CapsLock|NumLock|ScrollLock|PrintScreen|Pause)$/.test(code)) return;
+  if (!/^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-9]|2[0-4])|Numpad([0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter|Equal)|Space|Enter|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|IntlBackslash|Backquote|Backslash|Bracket(Left|Right)|Comma|Equal|Minus|Period|Quote|Semicolon|Slash|CapsLock|NumLock|ScrollLock|PrintScreen|Pause)$/.test(code)) return;
   return [...held,code].join('+');
 }

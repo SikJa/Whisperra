@@ -1,6 +1,5 @@
 import { useStore } from '../store/appStore'
-import RubberSegment from './RubberSegment'
-import { GearIcon, CloseIcon, InfoIcon, ClockIcon, TypeIcon, LinkIcon, ImageIcon, FilesIcon, PaletteIcon } from './icons'
+import { GearIcon, CloseIcon, ClockIcon, TypeIcon, LinkIcon, ImageIcon, FilesIcon } from './icons'
 import { playButtonClickSound } from '../lib/soundEffects'
 import { ShelfSearch } from './ShelfSearch'
 import { Film } from 'lucide-react'
@@ -21,29 +20,13 @@ export interface HeaderProps {
   }
 }
 
-export function Header({ isHorizontal = false, itemCount, clearProps }: HeaderProps = {}) {
+export function Header({ isHorizontal = false, clearProps }: HeaderProps = {}) {
   const isStoreBuild = useStore((s) => s.isStoreBuild)
   const { t } = useTranslation()
   const setSettingsOpen = useStore((s) => s.setSettingsOpen)
   const settingsOpen = useStore((s) => s.settingsOpen)
   const updateInfo = useStore((s) => s.updateInfo)
   const settings = useStore((s) => s.settings)
-  const patchSettings = useStore((s) => s.patchSettings)
-  const currentVersion = useStore((s) => s.currentVersion)
-  const settingsTab = useStore((s) => s.settingsTab)
-  const setSettingsTab = useStore((s) => s.setSettingsTab)
-
-  const isChangelogUnread = settingsOpen && (
-    !settings.lastSeenChangelogVersion ||
-    (currentVersion && settings.lastSeenChangelogVersion !== currentVersion && settings.lastSeenChangelogVersion !== `v${currentVersion}`)
-  )
-
-  const handleOpenChangelog = () => {
-    if (currentVersion) {
-      patchSettings({ lastSeenChangelogVersion: currentVersion })
-    }
-    window.open('https://www.edgedrop.app/changelog', '_blank')
-  }
 
   const typeFilter = useStore((s) => s.typeFilter)
   const setTypeFilter = useStore((s) => s.setTypeFilter)
@@ -53,7 +36,7 @@ export function Header({ isHorizontal = false, itemCount, clearProps }: HeaderPr
   const FILTERS: {
     id: import('../../shared/types').TypeFilter | 'emoji'
     label: string
-    Icon: typeof ClockIcon
+    Icon: typeof ClockIcon | typeof Film
   }[] = [
     { id: 'all', label: t('filters.all'), Icon: ClockIcon },
     { id: 'text', label: t('filters.text'), Icon: TypeIcon },
@@ -64,8 +47,6 @@ export function Header({ isHorizontal = false, itemCount, clearProps }: HeaderPr
   ]
 
   const activeId: (typeof FILTERS)[number]['id'] = emojiOpen ? 'emoji' : typeFilter
-  const filterSlotSize = isHorizontal ? 26 : 24
-  const filterTrackHeight = isHorizontal ? 30 : 28
   const filterIconSize = isHorizontal ? 14 : 13
   const reduceMotion = !!settings.reduceMotion
   const headerFade = `opacity ${reduceMotion ? '0.01s' : '0.16s'} ease`
@@ -116,37 +97,21 @@ export function Header({ isHorizontal = false, itemCount, clearProps }: HeaderPr
             transition: headerFade
           }}
         >
-          <RubberSegment
-            items={FILTERS.map((f) => ({
-              value: f.id,
-              label: f.label,
-              title: f.label,
-              icon: <f.Icon width={filterIconSize} height={filterIconSize} />
-            }))}
-            value={activeId}
-            onChange={(val) => {
-              playButtonClickSound()
-              if (val === 'emoji') setEmojiOpen(true)
-              else setTypeFilter(val as TypeFilter)
-            }}
-            onHoverItem={() => {}}
-            trackColor="#141414"
-            thumbColor="#ffffff"
-            textColor="rgba(255, 255, 255, 0.72)"
-            activeTextColor="#000000"
-            size="custom"
-            height={filterTrackHeight}
-            minWidth={filterSlotSize}
-            radius={9999}
-            inset={2}
-            equalSlots={true}
-            stretch={80}
-            squash={2}
-            glide={60}
-            draggable={true}
-            tabIndex={settingsOpen ? -1 : undefined}
-            aria-label={t('filters.title') || 'Filters'}
-          />
+          <div className="wr-filters" role="group" aria-label="Filtros">
+            {FILTERS.map(({id,label,Icon}) => {
+              const select = () => {
+                if (activeId === id) return
+                playButtonClickSound()
+                if (id === 'emoji') setEmojiOpen(true)
+                else setTypeFilter(id as TypeFilter)
+              }
+              return <button key={id} aria-label={label} title={label} aria-pressed={id === activeId}
+                disabled={settingsOpen} onClick={select}
+                onPointerEnter={event => { if (event.buttons === 1) select() }}>
+                <Icon width={filterIconSize} height={filterIconSize}/>
+              </button>
+            })}
+          </div>
         </div>
         {isHorizontal ? (
           <div
@@ -173,28 +138,7 @@ export function Header({ isHorizontal = false, itemCount, clearProps }: HeaderPr
             >
               {t('header.settings')}
             </span>
-            <div className="settings-header-pills" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-              {[
-                { id: 'behaviour' as const, label: t('tabs.behaviour') },
-                { id: 'position' as const, label: t('tabs.position') },
-                { id: 'appearance' as const, label: t('tabs.appearance') }
-              ].map((tab) => {
-                const active = settingsTab === tab.id
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    className={`settings-header-pill${active ? ' active' : ''}`}
-                    onClick={() => {
-                      playButtonClickSound()
-                      setSettingsTab(tab.id)
-                    }}
-                  >
-                    {tab.label}
-                  </button>
-                )
-              })}
-            </div>
+
           </div>
         ) : (
           <span
@@ -233,51 +177,6 @@ export function Header({ isHorizontal = false, itemCount, clearProps }: HeaderPr
         {isHorizontal && clearProps && !settingsOpen && (
           <ClearMenu {...clearProps} menuDirection="down" />
         )}
-        {settingsOpen && (
-          <button
-            type="button"
-            className="icon-btn"
-            title={t('header.whatsNew')}
-            onClick={() => {
-              playButtonClickSound()
-              handleOpenChangelog()
-            }}
-            style={{
-              color: 'var(--text-secondary, rgba(255, 255, 255, 0.75))',
-              background: 'transparent',
-              border: 'none',
-              boxShadow: 'none',
-              flexShrink: 0,
-              cursor: 'pointer',
-              width: 32,
-              height: 32,
-              display: 'grid',
-              placeItems: 'center',
-              position: 'relative',
-              borderRadius: 8,
-              transition: 'all 0.15s ease'
-            }}
-          >
-            <InfoIcon width={16} height={16} />
-            {isChangelogUnread && (
-              <span
-                style={{
-                  position: 'absolute',
-                  top: 6,
-                  right: 6,
-                  width: 6,
-                  height: 6,
-                  borderRadius: '50%',
-                  backgroundColor: '#ffffff',
-                  boxShadow: '0 0 6px rgba(255, 255, 255, 0.6)',
-                  border: '1.5px solid #000000',
-                  pointerEvents: 'none'
-                }}
-              />
-            )}
-          </button>
-        )}
-
         <button
           type="button"
           className={`icon-btn${settingsOpen ? ' active' : ''}`}

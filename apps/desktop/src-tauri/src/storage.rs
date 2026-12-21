@@ -20,6 +20,7 @@ fn note_kv_change(key: &str) {
     if matches!(
         key,
         "settings" | "screen_preferences" | "replay_preferences" | "library_settings"
+            | crate::dictation_options::KEY
     ) {
         HOTKEY_CONFIG_GENERATION.fetch_add(1, Ordering::Release);
     }
@@ -39,6 +40,8 @@ pub struct Settings {
     pub auto_paste: bool,
     pub sound_theme: String,
     pub sounds: bool,
+    #[serde(default = "default_sound_volume")]
+    pub sound_volume: f64,
     pub recorder_scale: f64,
     pub dictation_artwork: String,
     pub metallic_color: String,
@@ -97,6 +100,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_sound_volume() -> f64 {
+    0.7
+}
+
 fn default_audio_retention_hours() -> u32 {
     48
 }
@@ -134,6 +141,7 @@ impl Default for Settings {
             auto_paste: true,
             sound_theme: "cristal".into(),
             sounds: true,
+            sound_volume: default_sound_volume(),
             recorder_scale: 0.85,
             dictation_artwork: "original".into(),
             metallic_color: "#ffffff".into(),
@@ -163,7 +171,7 @@ impl Default for Settings {
     }
 }
 /// Dictation folder models; mirrors artworkModels in artwork-models.ts.
-pub const ARTWORKS: [&str; 3] = ["original", "metallic", "realistic"];
+pub const ARTWORKS: [&str; 4] = ["original", "metallic", "realistic", "pill"];
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
         if !self.app_background.is_empty() && (self.app_background.len()!=7 || !self.app_background.starts_with('#') || !self.app_background[1..].bytes().all(|b|b.is_ascii_hexdigit())) {return Err("Color de fondo inválido".into());}
@@ -193,6 +201,8 @@ impl Settings {
             "destello",
         ]
         .contains(&self.sound_theme.as_str())
+            || !self.sound_volume.is_finite()
+            || !(0.0..=1.0).contains(&self.sound_volume)
             || !self.recorder_scale.is_finite()
             || !(0.6..=1.25).contains(&self.recorder_scale)
         {
@@ -398,6 +408,19 @@ impl Store {
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
+    }
+    /// Text of the most recent transcript, without loading the whole history.
+    pub fn last_transcript(&self) -> Result<Option<String>, String> {
+        let conn = self.0.lock().map_err(|_| "Base de datos ocupada")?;
+        match conn.query_row(
+            "SELECT text FROM history ORDER BY timestamp DESC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        ) {
+            Ok(text) => Ok(Some(text)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
     }
     pub fn append(&self, text: &str) -> Result<(), String> {
         self.0

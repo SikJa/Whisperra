@@ -60,7 +60,7 @@ pub fn prevent_implicit_exit(code: Option<i32>) -> bool { code.is_none() }
 /// so a cold rebuild (~1 s) never loses audio.
 pub const RECORDER_RELEASE_LEAN: Duration = Duration::from_secs(60);
 pub const RECORDER_RELEASE_NORMAL: Duration = Duration::from_secs(300);
-/// Hidden capture editor (`screen-ink` / `screen-tools`) after the last capture.
+/// Hidden capture editor (`screen-tools`) after the last capture.
 pub const EDITOR_RELEASE_LEAN: Duration = Duration::from_secs(45);
 pub const EDITOR_RELEASE_NORMAL: Duration = Duration::from_secs(120);
 /// A renderer that exits again within this window is not reloaded in a loop.
@@ -86,7 +86,7 @@ pub fn recorder_idle(phase: &str, processing: bool, error: &str, release_with_er
 pub fn capture_window(label: &str) -> bool {
     ["screen-", "image-"].iter().any(|prefix| {
         label.strip_prefix(prefix).is_some_and(|rest| {
-            matches!(rest, "ink" | "tools" | "hud") || rest.starts_with("select-") || rest.starts_with("freeze-")
+            matches!(rest, "tools" | "hud") || rest.starts_with("select-") || rest.starts_with("freeze-")
         })
     })
 }
@@ -192,10 +192,10 @@ mod tests {
     }
     #[test]
     fn capture_surfaces_are_recognised_without_touching_other_windows() {
-        for label in ["screen-ink", "screen-tools", "image-ink", "image-tools", "screen-hud", "screen-select-0", "image-freeze-2"] {
+        for label in ["screen-tools", "image-tools", "screen-hud", "screen-select-0", "image-select-0", "image-freeze-2"] {
             assert!(capture_window(label), "{label}");
         }
-        for label in ["main", "recorder", "library", "tray-menu", "screen", "media-1", "video-trim-1", "screen-recorder"] {
+        for label in ["main", "recorder", "library", "tray-menu", "screen", "screen-ink", "media-1", "video-trim-1", "screen-recorder"] {
             assert!(!capture_window(label), "{label}");
         }
     }

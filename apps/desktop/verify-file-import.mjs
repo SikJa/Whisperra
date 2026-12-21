@@ -50,7 +50,7 @@ try {
 
   const title = name => page.getByRole('heading',{name,exact:true});
   const button = name => page.getByRole('button',{name,exact:true});
-  const sidebar = page.getByRole('navigation',{name:'Configuración'});
+  const sidebar = page.getByRole('navigation',{name:'Navegación principal'});
   const entry = sidebar.getByRole('button',{name:'Transcribir archivo',exact:true});
   const workspace = page.getByRole('region',{name:'Importación de audio o video'});
   const recent = page.locator('.file-recent');
@@ -70,13 +70,13 @@ try {
   const drag = (event,paths,inside) => dragMedia(page,workspace,event,paths,inside);
 
   await page.goto(base + '/?view=settings',{timeout:90000});
-  await title('Transcripción').waitFor();
+  await title('Whisperra').waitFor();
   assert.equal((await recorded('read_history')).length,0);
   assert.equal((await recorded('plugin:event|listen')).some(call => call.args.event.startsWith('tauri://drag-')),false);
   assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => entry.name.includes('/src/FileImport.tsx'))),false);
   await entry.click();
   await expectSelected();
-  assert.equal(await entry.evaluate(element => element.parentElement.previousElementSibling.querySelector('button').getAttribute('aria-label')),'Capturas y video');
+  assert.equal(await entry.evaluate(element => element.previousElementSibling.getAttribute('aria-label')),'Capturas y video');
   await title('Arrastrá un archivo acá').waitFor();
   assert.match(await workspace.getByLabel('Formatos compatibles').innerText(),/WAV.+MP3.+FLAC/s);
   assert.match(await workspace.getByLabel('Formatos compatibles').innerText(),/MP4.+MKV.+MOV/s);
@@ -160,7 +160,7 @@ try {
   const dialog = page.getByRole('dialog',{name:'Transcripción',exact:true});
   await dialog.waitFor();
   assert.equal(await dialog.getByRole('textbox',{name:'Texto de transcripción'}).inputValue(),corrected);
-  assert.equal(await sidebar.getByRole('button',{name:'Historial',exact:true}).getAttribute('aria-current'),'page');
+  assert.equal(await page.locator('.wr06').getAttribute('data-page'),'history');
   await button('Cerrar transcripción').click();
 
   await page.evaluate(() => window.emitNative('file-import-open',null,'main'));
@@ -191,19 +191,16 @@ try {
   assert.equal(await recent.getByText('Este dictado',{exact:false}).count(),0);
 
   await page.reload({timeout:90000});
-  await title('Transcripción').waitFor();
+  await title('Whisperra').waitFor();
   await entry.click();
   await expectSelected();
   await recent.getByRole('button',{name:/Entrevista/}).waitFor();
   assert.equal(await recent.getByRole('listitem').count(),2,'Only identified file imports survive reload in the recent list');
-  await page.keyboard.press('[');
-  await page.locator('.settings-sidebar[data-expanded="false"]').waitFor();
+  assert.ok((await sidebar.boundingBox()).width<65);
   assert.equal(await entry.getAttribute('aria-current'),'page');
   await page.setViewportSize({width:620,height:520});
   await page.emulateMedia({reducedMotion:'reduce'});
-  await page.keyboard.press('[');
-  await page.locator('.settings-sidebar[data-expanded="true"]').waitFor();
-  await page.waitForFunction(() => document.querySelector('.settings-sidebar').getBoundingClientRect().width > 223);
+  assert.ok((await sidebar.boundingBox()).width<65);
   assert.ok(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1),'The section fits the minimum main window width');
   assert.equal(await workspace.locator('.file-tool-view').evaluate(element => getComputedStyle(element).transitionDuration),'0s');
   await drag('enter',[demoDrag]);

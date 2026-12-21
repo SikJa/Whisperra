@@ -31,7 +31,7 @@ try{
   };
   await page.addInitScript({content:`(${installNativeMock})();(${setup})();`});
   await page.goto(base+'/?view=settings');
-  await page.getByRole('heading',{name:'Transcripción',exact:true}).waitFor();
+  await page.locator('.q-rail').getByRole('button',{name:'Transcripción',exact:true}).click();await page.getByRole('heading',{name:'Transcripción',exact:true}).waitFor();
   await page.getByText('Parakeet Unified English',{exact:true}).waitFor();
 
   // An idle-unloaded model must neither spin "Cargando…" nor poll forever.

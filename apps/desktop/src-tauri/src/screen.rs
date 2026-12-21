@@ -285,6 +285,7 @@ fn hide_selectors(app: &tauri::AppHandle, screen: &Screen) {
                     }
                 });
             } else {
+                let _ = protect(&window);
                 let _ = set_frame_region(&window, None);
                 let _ = window.hide();
             }
@@ -305,6 +306,7 @@ fn hide_selectors(app: &tauri::AppHandle, screen: &Screen) {
             if screen.frozen_generation.load(Ordering::SeqCst) != generation || screen.busy() {
                 return false;
             }
+            crate::screen_editor::detach_tools_owner(&first, secondary);
             for (label, window) in first.webview_windows() {
                 if label.starts_with(if secondary { "image-select-" } else { "screen-select-" })
                     || label.starts_with(if secondary { "image-freeze-" } else { "screen-freeze-" })
@@ -350,12 +352,8 @@ pub(crate) fn release_idle_window(app: &tauri::AppHandle, window: &tauri::Webvie
     if screen.busy() || window.is_visible().unwrap_or(true) {
         return false;
     }
-    // The tools window is owned by the ink window: it must go first.
-    if let Some(tools) = crate::screen_editor::owned_tools(&label).and_then(|tools| app.get_webview_window(&tools)) {
-        if !tools.is_visible().unwrap_or(true) && !crate::lifecycle::is_retiring(tools.label()) {
-            crate::lifecycle::retire(&tools);
-        }
-    }
+    // Detach any Win32 owner relationship from tools before retiring a selector overlay.
+    crate::screen_editor::detach_tools_owner_for(app, &label);
     crate::lifecycle::retire(window)
 }
 fn release_escape(app: &tauri::AppHandle, secondary: bool) {
@@ -441,6 +439,27 @@ pub(crate) fn hide_border(window: &tauri::WebviewWindow) {
 }
 #[cfg(not(windows))]
 pub(crate) fn hide_border(_window: &tauri::WebviewWindow) {}
+#[cfg(target_os = "macos")]
+pub(crate) fn unprotect(window: &tauri::WebviewWindow) -> Result<(), String> {
+    window.set_content_protected(false).map_err(|e| e.to_string())?;
+    crate::screen_capture::macos::window_action(window, 4, None)
+}
+#[cfg(windows)]
+pub(crate) fn unprotect(window: &tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .set_content_protected(false)
+        .map_err(|e| e.to_string())?;
+    hide_border(window);
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_NONE},
+    };
+    let hwnd = HWND(window.hwnd().map_err(|e| e.to_string())?.0);
+    unsafe {
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
+    }
+    Ok(())
+}
 #[cfg(windows)]
 pub(crate) fn protect(window: &tauri::WebviewWindow) -> Result<(), String> {
     window
@@ -489,12 +508,18 @@ pub fn screen_preferences(store: State<Store>) -> Preferences {
     store.get("screen_preferences").unwrap_or_default()
 }
 #[tauri::command]
-pub fn screen_audio_devices() -> serde_json::Value {
-    let host = cpal::default_host();
-    serde_json::json!({
-        "microphone": host.default_input_device().and_then(|device| device.name().ok()),
-        "system": host.default_output_device().and_then(|device| device.name().ok()),
+pub async fn screen_audio_devices() -> serde_json::Value {
+    // Audio endpoint queries can stall on a busy Windows audio service; keep them off
+    // the main thread so opening Settings never freezes the UI.
+    tauri::async_runtime::spawn_blocking(|| {
+        let host = cpal::default_host();
+        serde_json::json!({
+            "microphone": host.default_input_device().and_then(|device| device.name().ok()),
+            "system": host.default_output_device().and_then(|device| device.name().ok()),
+        })
     })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "microphone": null, "system": null }))
 }
 #[tauri::command]
 pub fn screen_appearance(store: State<Store>) -> Result<serde_json::Value, String> {
@@ -524,7 +549,6 @@ pub async fn screen_save_preferences(
         .map_err(|e| e.to_string())?
 }
 fn save_preferences(preferences: Preferences, app: tauri::AppHandle) -> Result<(), String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let screen = app.state::<Screen>();
     let _gate = screen.gate.lock().map_err(|_| "Video ocupado")?;
     if busy(&app) {
@@ -550,12 +574,11 @@ fn save_preferences(preferences: Preferences, app: tauri::AppHandle) -> Result<(
     let old: Preferences = store.get("screen_preferences").unwrap_or_default();
     let mut added = Vec::new();
     let result = (|| {
-        for (value, parsed) in [
-            (&preferences.hotkey, key),
-            (&preferences.image_hotkey, image_key),
-        ] {
-            if !app.global_shortcut().is_registered(parsed) {
-                crate::shortcuts::register(&app, value)?;
+        for parsed in [key, image_key] {
+            let already_owned = parsed == crate::shortcuts::parse(&old.hotkey).unwrap_or(voice_key)
+                || parsed == crate::shortcuts::parse(&old.image_hotkey).unwrap_or(voice_key);
+            if !already_owned {
+                crate::shortcuts::register_key(&app, parsed)?;
                 added.push(parsed);
             }
         }
@@ -563,17 +586,18 @@ fn save_preferences(preferences: Preferences, app: tauri::AppHandle) -> Result<(
     })();
     if let Err(error) = result {
         for added_key in added {
-            let _ = app.global_shortcut().unregister(added_key);
+            let _ = crate::shortcuts::unregister_key(&app, added_key);
         }
         return Err(error);
     }
     for old_value in [&old.hotkey, &old.image_hotkey] {
         if let Ok(old_key) = crate::shortcuts::parse(old_value) {
             if old_key != key && old_key != image_key && old_key != voice_key {
-                let _ = app.global_shortcut().unregister(old_key);
+                let _ = crate::shortcuts::unregister_key(&app, old_key);
             }
         }
     }
+    let _ = crate::sync_hotkeys(&app);
     Ok(())
 }
 fn valid_frame_color(color: &str) -> bool {
@@ -795,7 +819,7 @@ fn select_native(
 ) -> Result<(), String> {
     let kind = if video { "video" } else { "image" };
     let ink_visible = if !screen.secondary && !video {
-        app.get_webview_window("screen-ink")
+        crate::screen_editor::active_overlay_window(app, false)
             .filter(|w| w.is_visible().unwrap_or(false))
     } else {
         None
@@ -1180,23 +1204,19 @@ fn finish_native_video_selection(
         tools?;
         // Placed first: the window takes the target monitor's DPI before its ring is cut.
         place_window(&window, monitor)?;
-        protect(&window)?;
-        set_frame_region(&window, Some(rect))?;
         show_indicator(&window, rect, "video")?;
         crate::screen_editor::open_video_native(&app, &window, monitor, scale, rect, region)?;
-        // Shown without activation, after its ring region (both queued on the main
-        // thread in order): the app being recorded keeps the keyboard focus.
+        // Shown without activation while keeping tao's WindowFlags::VISIBLE in sync:
+        // bypassing window.show() with raw ShowWindow(SW_SHOWNOACTIVATE) left tao
+        // thinking the window was hidden, causing any subsequent set_focusable or
+        // set_ignore_cursor_events (e.g. clicking a drawing tool) to SW_HIDE it!
+        // Setting set_focusable(false) first guarantees WS_EX_NOACTIVATE is active
+        // before show(), so the app being recorded keeps keyboard focus.
         let shown = window.clone();
         window
             .run_on_main_thread(move || {
-                if let Ok(hwnd) = shown.hwnd() {
-                    unsafe {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                            windows::Win32::Foundation::HWND(hwnd.0),
-                            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
-                        );
-                    }
-                }
+                let _ = shown.set_focusable(false);
+                let _ = shown.show();
                 let _ = crate::screen_editor::raise_window(&shown);
             })
             .map_err(|e| e.to_string())?;
@@ -1420,6 +1440,9 @@ fn watch_selection_start(app: &tauri::AppHandle, screen: &Screen) {
         }).await;
     });
 }
+pub(crate) fn ensure_overlay_window(app: &tauri::AppHandle, label: &str) -> Result<tauri::WebviewWindow, String> {
+    selector_window(app, label)
+}
 fn selector_window(app: &tauri::AppHandle, label: &str) -> Result<tauri::WebviewWindow, String> {
     // A frame window may be prepared in the background while the selection finishes:
     // only one of them creates it, the other gets the same window.
@@ -1428,27 +1451,38 @@ fn selector_window(app: &tauri::AppHandle, label: &str) -> Result<tauri::Webview
     // A window being destroyed for idleness is waited out and rebuilt, never reused.
     Ok(match crate::lifecycle::usable(app, label) {
                 Some(w) => w,
-                None => tauri::WebviewWindowBuilder::new(
-                    app,
-                    label,
-                    tauri::WebviewUrl::App(if session::frozen_source(label).is_some(){"overlay.html?view=screen-freeze"}else{"overlay.html?view=screen-select"}.into()),
-                )
-                .title("Seleccionar area · Whispera")
-                .transparent(true)
-                .background_color(tauri::window::Color(0, 0, 0, 0))
-                .content_protected(true)
-                .decorations(false)
-                .shadow(false)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .resizable(false)
-                .visible(false)
-                .build()
-                .map(|window| {
+                None => {
+                    let frozen = session::frozen_source(label).is_some();
+                    let window = tauri::WebviewWindowBuilder::new(
+                        app,
+                        label,
+                        tauri::WebviewUrl::App(if frozen {"overlay.html?view=screen-freeze"}else{"overlay.html?view=screen-select"}.into()),
+                    )
+                    .title("Seleccionar area · Whispera")
+                    .transparent(true)
+                    .background_color(tauri::window::Color(0, 0, 0, 0))
+                    .content_protected(true)
+                    .decorations(false)
+                    .shadow(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .visible(false)
+                    .focused(false)
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                    mark_capture_tool_window(&window);
                     crate::memory_guard::watch_renderer(&window);
+                    if !frozen {
+                        let app = app.clone();
+                        window.on_window_event(move |event| {
+                            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                                crate::screen_editor::raise_controls(&app);
+                            }
+                        });
+                    }
                     window
-                })
-                .map_err(|e| e.to_string())?,
+                }
     })
 }
 /// Records how long after the shortcut a selection milestone happened (ms).
@@ -1533,11 +1567,357 @@ pub(crate) fn frozen_dim(window:&tauri::WebviewWindow,rect:Option<Rect>,moving:b
 }
 /// The image window keeps the committed area until release; tell it which part of
 /// itself the frame now covers (None: all of it), so it can dim the rest.
-fn ink_crop(app:&tauri::AppHandle,window:&tauri::WebviewWindow,ctx:&crate::screen_editor::Context,rect:Option<Rect>) {
+fn ink_crop(_app:&tauri::AppHandle,window:&tauri::WebviewWindow,ctx:&crate::screen_editor::Context,rect:Option<Rect>) {
     if ctx.kind!="image" {return;}
-    let Some(ink)=app.get_webview_window(&session::label(window.label(),"screen-ink")) else {return};
     let crop=rect.map(|r|Rect{x:r.x-ctx.rect.x,y:r.y-ctx.rect.y,width:r.width,height:r.height});
-    let _=session::emit_window(&ink,"screen-ink-crop",crop);
+    let _=session::emit_window(window,"screen-ink-crop",crop);
+}
+#[cfg(any(windows, test))]
+fn capture_tool_style(style: u32) -> u32 {
+    // Preserve WS_VISIBLE (0x10000000) so tao's show()/hide() keeps controlling visibility,
+    // force WS_POPUP (0x80000000) | WS_CLIPSIBLINGS | WS_CLIPCHILDREN (0x06000000), and strip
+    // WS_CAPTION / WS_THICKFRAME / WS_SYSMENU / WS_MINIMIZEBOX / WS_MAXIMIZEBOX so Windows
+    // can never fall back to painting a classic/XP titlebar when SetWindowRgn or focus changes.
+    (style & 0x1000_0000) | 0x8000_0000 | 0x0600_0000
+}
+#[cfg(any(windows, test))]
+fn capture_tool_exstyle(exstyle: u32) -> u32 {
+    // Strip WS_EX_APPWINDOW (0x40000), WS_EX_WINDOWEDGE (0x100) and WS_EX_CLIENTEDGE (0x200),
+    // and force WS_EX_TOOLWINDOW (0x80) so Windows 11 never treats a full-monitor capture overlay
+    // as a fullscreen app (which demotes Shell_TrayWnd) and never paints non-client borders.
+    // Preserves WS_EX_TOPMOST, WS_EX_NOACTIVATE, WS_EX_LAYERED, WS_EX_TRANSPARENT.
+    (exstyle & !(0x0004_0000 | 0x0000_0100 | 0x0000_0200)) | 0x0000_0080
+}
+#[cfg(windows)]
+const CAPTURE_TOOL_STYLE_GUARD: usize = 0x57435453;
+#[cfg(windows)]
+unsafe extern "system" fn capture_tool_style_guard(
+    hwnd: windows::Win32::Foundation::HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::{
+        Foundation::{LPARAM, LRESULT},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass},
+            WindowsAndMessaging::{
+                GWL_EXSTYLE, GWL_STYLE, STYLESTRUCT, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT,
+                WM_STYLECHANGING,
+            },
+        },
+    };
+    // Undocumented messages the themed DefWindowProc sends to redraw the caption and frame
+    // of a window that still has WS_CAPTION (tao keeps it on undecorated windows). They
+    // painted the classic "Seleccionar area · Whispera" bar over the overlay once it got
+    // activated with a window region set; frameless windows (Chromium) swallow them too.
+    const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+    const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
+    if message == WM_NCPAINT || message == WM_NCUAHDRAWCAPTION || message == WM_NCUAHDRAWFRAME {
+        return LRESULT(0);
+    }
+    if message == WM_NCACTIVATE {
+        // Keep tao's active-focus tracking, while telling DefWindowProc not to paint a frame.
+        return DefSubclassProc(hwnd, message, wparam, LPARAM(-1));
+    }
+    if message == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(capture_tool_style_guard), id);
+    }
+    let result = DefSubclassProc(hwnd, message, wparam, lparam);
+    if message == WM_STYLECHANGING && lparam.0 != 0 {
+        let styles = &mut *(lparam.0 as *mut STYLESTRUCT);
+        match wparam.0 as i32 {
+            index if index == GWL_STYLE.0 => styles.styleNew = capture_tool_style(styles.styleNew),
+            index if index == GWL_EXSTYLE.0 => styles.styleNew = capture_tool_exstyle(styles.styleNew),
+            _ => {}
+        }
+    }
+    result
+}
+#[cfg(windows)]
+fn apply_capture_tool_styles(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::{
+        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE},
+        UI::{
+            Shell::SetWindowSubclass,
+            WindowsAndMessaging::{
+                GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOOWNERZORDER,
+                SWP_NOZORDER,
+            },
+        },
+    };
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(capture_tool_style_guard), CAPTURE_TOOL_STYLE_GUARD, 0);
+        let cur_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let next_style = capture_tool_style(cur_style);
+        let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let next_ex = capture_tool_exstyle(cur_ex);
+        if next_style != cur_style {
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, next_style as isize);
+        }
+        if next_ex != cur_ex {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
+        }
+        let disabled = 1u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            (&disabled as *const u32).cast(),
+            4,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&disabled as *const u32).cast(),
+            4,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+        );
+    }
+}
+/// Marks a capture overlay or tools window as a borderless `WS_POPUP | WS_EX_TOOLWINDOW`
+/// (stripping `WS_CAPTION` / `WS_EX_APPWINDOW` and suppressing non-client painting even when
+/// `tao` rewrites styles on focus/visibility updates) so fullscreen captures never demote the
+/// Windows taskbar and Windows never paints a classic titlebar over the overlay.
+pub(crate) fn mark_capture_tool_window(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let clone = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(raw) = clone.hwnd() {
+                apply_capture_tool_styles(windows::Win32::Foundation::HWND(raw.0));
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RingGeometry {
+    outer: (i32, i32, i32, i32),
+    inner: Option<(i32, i32, i32, i32)>,
+    round_radius: i32,
+    handles: Vec<(i32, i32, i32, i32)>,
+}
+
+/// Computes the physical-pixel hit/paint region for a resting video overlay ring.
+/// - Interior edges (away from monitor bounds) use an 8 px ring around the frame so
+///   the blue border, `.capture-frame-move`, and edge handles are all interactive.
+/// - Edges touching the monitor boundary (e.g. fullscreen) use a thin 4 px inset strip
+///   for the visible blue border (never blocking the taskbar or scrollbars) plus 18x18 px
+///   squares for all 8 visible resize handles so fullscreen recordings remain resizable.
+#[cfg(any(windows, test))]
+fn ring_region_parts(rect: Rect, monitor_logical: (f64, f64), dpi: f64) -> RingGeometry {
+    let dpi = if dpi.is_finite() && dpi > 0. { dpi } else { 1. };
+    let (mon_w, mon_h) = monitor_logical;
+    let has_mon = mon_w.is_finite() && mon_h.is_finite() && mon_w >= 16. && mon_h >= 16.;
+    let touch_left = has_mon && rect.x < 3.0;
+    let touch_top = has_mon && rect.y < 3.0;
+    let touch_right = has_mon && rect.x + rect.width > mon_w - 3.0;
+    let touch_bottom = has_mon && rect.y + rect.height > mon_h - 3.0;
+    let touch_any = touch_left || touch_top || touch_right || touch_bottom;
+
+    let edge = 8.0;
+    let thin = 4.0;
+    let outer_l = if touch_left { 0.0 } else { rect.x - edge };
+    let outer_t = if touch_top { 0.0 } else { rect.y - edge };
+    let outer_r = if touch_right { mon_w } else { rect.x + rect.width + edge };
+    let outer_b = if touch_bottom { mon_h } else { rect.y + rect.height + edge };
+
+    let inner_l = if touch_left { thin } else { rect.x + edge };
+    let inner_t = if touch_top { thin } else { rect.y + edge };
+    let inner_r = if touch_right { mon_w - thin } else { rect.x + rect.width - edge };
+    let inner_b = if touch_bottom { mon_h - thin } else { rect.y + rect.height - edge };
+
+    let outer = (
+        (outer_l * dpi).floor() as i32,
+        (outer_t * dpi).floor() as i32,
+        (outer_r * dpi).ceil() as i32,
+        (outer_b * dpi).ceil() as i32,
+    );
+    let inner_phys = (
+        (inner_l * dpi).ceil() as i32,
+        (inner_t * dpi).ceil() as i32,
+        (inner_r * dpi).floor() as i32,
+        (inner_b * dpi).floor() as i32,
+    );
+    let inner = (inner_phys.0 < inner_phys.2 && inner_phys.1 < inner_phys.3).then_some(inner_phys);
+
+    let handles = if touch_any {
+        let half = 9.0;
+        let x_w = if touch_left { 8.0 } else { rect.x };
+        let x_e = if touch_right { mon_w - 8.0 } else { rect.x + rect.width };
+        let x_c = rect.x + rect.width / 2.0;
+        let y_n = if touch_top { 8.0 } else { rect.y };
+        let y_s = if touch_bottom { mon_h - 8.0 } else { rect.y + rect.height };
+        let y_c = rect.y + rect.height / 2.0;
+        [
+            (x_w, y_n),
+            (x_c, y_n),
+            (x_e, y_n),
+            (x_e, y_c),
+            (x_e, y_s),
+            (x_c, y_s),
+            (x_w, y_s),
+            (x_w, y_c),
+        ]
+        .into_iter()
+        .map(|(cx, cy)| {
+            let l = (cx - half).max(0.0);
+            let t = (cy - half).max(0.0);
+            let r = (cx + half).min(mon_w);
+            let b = (cy + half).min(mon_h);
+            (
+                (l * dpi).floor() as i32,
+                (t * dpi).floor() as i32,
+                (r * dpi).ceil() as i32,
+                (b * dpi).ceil() as i32,
+            )
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+
+    RingGeometry {
+        outer,
+        inner,
+        round_radius: if touch_any { 0 } else { (28. * dpi) as i32 },
+        handles,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum VideoOverlayInput {
+    /// Pointer mode with 0 marks: border ring (+ screen-edge handle tabs) accepts resize drags,
+    /// while the interior passes clicks through to recorded apps.
+    Ring(Rect, (f64, f64)),
+    /// Drawing tool active: solid region over the capture area receives drawing clicks; outside passes through.
+    Solid(Rect),
+    /// Pointer mode with drawn marks visible: remove `SetWindowRgn` FIRST so drawings are never clipped
+    /// and `WS_EX_LAYERED` never clashes with a region, then enable full click-through.
+    Passthrough,
+}
+/// Atomically updates click-through, focusability, and `SetWindowRgn` in strict main-thread
+/// order so `WS_EX_LAYERED` (from `set_ignore_cursor_events(true)`) is NEVER combined with
+/// a non-null `SetWindowRgn` (which turns transparent WebView2 surfaces white on Windows).
+pub(crate) fn configure_video_overlay_input(
+    window: &tauri::WebviewWindow,
+    mode: VideoOverlayInput,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let clone = window.clone();
+        window
+            .run_on_main_thread(move || {
+                use windows::Win32::Graphics::Gdi::{
+                    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn,
+                    RGN_DIFF, RGN_OR,
+                };
+                let Ok(raw) = clone.hwnd() else { return; };
+                let hwnd = windows::Win32::Foundation::HWND(raw.0);
+                let dpi = clone.scale_factor().unwrap_or(1.);
+                match mode {
+                    VideoOverlayInput::Passthrough => unsafe {
+                        // Clear region FIRST so WS_EX_LAYERED never combines with SetWindowRgn.
+                        SetWindowRgn(hwnd, None, false);
+                        let _ = clone.set_ignore_cursor_events(true);
+                        let _ = clone.set_focusable(false);
+                    },
+                    VideoOverlayInput::Ring(rect, monitor_logical) => unsafe {
+                        // Remove WS_EX_LAYERED FIRST before applying a ring region.
+                        let _ = clone.set_ignore_cursor_events(false);
+                        let _ = clone.set_focusable(false);
+                        let geom = ring_region_parts(rect, monitor_logical, dpi);
+                        let outer = if geom.round_radius > 0 {
+                            CreateRoundRectRgn(
+                                geom.outer.0,
+                                geom.outer.1,
+                                geom.outer.2,
+                                geom.outer.3,
+                                geom.round_radius,
+                                geom.round_radius,
+                            )
+                        } else {
+                            CreateRectRgn(geom.outer.0, geom.outer.1, geom.outer.2, geom.outer.3)
+                        };
+                        if outer.0.is_null() {
+                            return;
+                        }
+                        if let Some((il, it, ir, ib)) = geom.inner {
+                            let inner = CreateRectRgn(il, it, ir, ib);
+                            if inner.0.is_null() {
+                                let _ = DeleteObject(outer.into());
+                                return;
+                            }
+                            let _ = CombineRgn(Some(outer), Some(outer), Some(inner), RGN_DIFF);
+                            let _ = DeleteObject(inner.into());
+                        }
+                        for (hl, ht, hr, hb) in geom.handles {
+                            let part = CreateRectRgn(hl, ht, hr, hb);
+                            if !part.0.is_null() {
+                                let _ = CombineRgn(Some(outer), Some(outer), Some(part), RGN_OR);
+                                let _ = DeleteObject(part.into());
+                            }
+                        }
+                        if SetWindowRgn(hwnd, Some(outer), false) == 0 {
+                            let _ = DeleteObject(outer.into());
+                        }
+                    },
+                    VideoOverlayInput::Solid(rect) => unsafe {
+                        // Remove WS_EX_LAYERED FIRST before applying the solid capture region.
+                        let _ = clone.set_ignore_cursor_events(false);
+                        let pad = 4.0;
+                        let solid = CreateRectRgn(
+                            ((rect.x - pad) * dpi).floor() as i32,
+                            ((rect.y - pad) * dpi).floor() as i32,
+                            ((rect.x + rect.width + pad) * dpi).ceil() as i32,
+                            ((rect.y + rect.height + pad) * dpi).ceil() as i32,
+                        );
+                        if !solid.0.is_null() && SetWindowRgn(hwnd, Some(solid), false) == 0 {
+                            let _ = DeleteObject(solid.into());
+                        }
+                        let _ = clone.set_focusable(true);
+                        let _ = clone.set_focus();
+                    },
+                }
+            })
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match mode {
+            VideoOverlayInput::Passthrough => {
+                window.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
+                window.set_focusable(false).map_err(|e| e.to_string())
+            }
+            VideoOverlayInput::Ring(rect, _) => {
+                window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+                window.set_focusable(false).map_err(|e| e.to_string())?;
+                set_frame_region(window, Some(rect))
+            }
+            VideoOverlayInput::Solid(_) => {
+                set_frame_region(window, None)?;
+                window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+                window.set_focusable(true).map_err(|e| e.to_string())?;
+                window.set_focus().map_err(|e| e.to_string())
+            }
+        }
+    }
 }
 #[cfg(target_os = "macos")]
 pub(crate) fn set_frame_region(window: &tauri::WebviewWindow, rect: Option<Rect>) -> Result<(), String> {
@@ -1589,7 +1969,7 @@ pub fn screen_frame_drag(app: tauri::AppHandle, window: tauri::WebviewWindow, ac
     // screen_frame_preview moves the ring with the frame.
     if let Ok(mut last)=DRAG_RING.lock() {*last=None;}
     if !active {
-        set_frame_region(&window,Some(ctx.rect))?;
+        crate::screen_editor::sync_overlay_input(&app, &ctx)?;
         frozen_dim(&window,Some(ctx.rect),false);
         if let Some(committed) = crate::screen_editor::region_for(&app, window.label()) {
             update_native_backdrop(session::secondary(window.label()), committed);
@@ -2564,15 +2944,35 @@ fn macos_video_size(width: u32, height: u32) -> (u32, u32) {
         )
     }
 }
-/// Builds the minimal Windows video filter graph, skipping no-op scale/pad passes
-/// whenever captured dimensions already match the even output size.
+/// Whether Windows `ddagrab` frames can go directly as D3D11 surfaces into NVENC
+/// without downloading to CPU RAM (`hwdownload,format=bgra`) or forcing `-pix_fmt nv12`.
+/// Limited to `h264_nvenc` when no pad/scale filter is needed; AMF/QSV/libx264 and
+/// resized captures keep the CPU transfer path.
 #[cfg(any(windows, test))]
-fn windows_video_filter(region_size: (u32, u32), output_size: (u32, u32), dda: bool) -> Option<String> {
+fn windows_zero_copy_dda(
+    region_size: (u32, u32),
+    output_size: (u32, u32),
+    dda: bool,
+    encoder: Option<&str>,
+) -> bool {
+    dda && region_size == output_size && encoder == Some("h264_nvenc")
+}
+/// Builds the minimal Windows video filter graph, skipping no-op scale/pad passes
+/// whenever captured dimensions already match the even output size and skipping
+/// `hwdownload,format=bgra` on the zero-copy `ddagrab` -> `h264_nvenc` path.
+#[cfg(any(windows, test))]
+fn windows_video_filter(
+    region_size: (u32, u32),
+    output_size: (u32, u32),
+    dda: bool,
+    zero_copy: bool,
+) -> Option<String> {
     let mut filters = Vec::new();
-    if dda {
+    let needs_resize = region_size != output_size;
+    if dda && (!zero_copy || needs_resize) {
         filters.push("hwdownload,format=bgra".to_string());
     }
-    if region_size != output_size {
+    if needs_resize {
         let padded = ((region_size.0 + 1) / 2 * 2, (region_size.1 + 1) / 2 * 2);
         if padded == output_size {
             filters.push("pad=ceil(iw/2)*2:ceil(ih/2)*2".to_string());
@@ -2960,7 +3360,7 @@ fn record(
     let hardware: Option<String> = None;
     #[cfg(target_os = "macos")]
     let capture_size = macos_video_size(region.width, region.height);
-    let capture_command = |encoder: Option<&str>, use_dda: bool| -> Result<Command, String> {
+    let capture_command = |encoder: Option<&str>, use_dda: bool, allow_zero_copy: bool| -> Result<Command, String> {
     let log = File::create(dir.join("capture.log")).map_err(|e| e.to_string())?;
     let mut capture_command = command(&binary);
     #[cfg(windows)]
@@ -2971,6 +3371,13 @@ fn record(
             capture_command.creation_flags(0x08000000 | 0x00008000);
         }
         let active_dda = if use_dda { dda } else { None };
+        let zero_copy = allow_zero_copy
+            && windows_zero_copy_dda(
+                (region.width, region.height),
+                output_size,
+                active_dda.is_some(),
+                encoder,
+            );
         capture_command.args(["-hide_banner", "-loglevel", "error", "-y"]);
         if gate.is_some() {
             capture_command.args(["-copyts", "-use_wallclock_as_timestamps", "1"]);
@@ -3010,7 +3417,12 @@ fn record(
             ]);
         }
         let filters: Vec<String> = gate.map(gate_filter).into_iter()
-            .chain(windows_video_filter((region.width, region.height), output_size, active_dda.is_some()))
+            .chain(windows_video_filter(
+                (region.width, region.height),
+                output_size,
+                active_dda.is_some(),
+                zero_copy,
+            ))
             .collect();
         if !filters.is_empty() {
             capture_command.args(["-vf", &filters.join(",")]);
@@ -3018,7 +3430,11 @@ fn record(
         match encoder {
             Some(name) => {
                 capture_command.args(crate::replay::encoder_args(name));
-                capture_command.args(["-pix_fmt", "nv12", "-flush_packets", "1"]);
+                if zero_copy {
+                    capture_command.args(["-flush_packets", "1"]);
+                } else {
+                    capture_command.args(["-pix_fmt", "nv12", "-flush_packets", "1"]);
+                }
             }
             None => {
                 let preset = if (output_size.0 as u64 * output_size.1 as u64) > 2_000_000 {
@@ -3047,7 +3463,7 @@ fn record(
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (encoder, use_dda);
+        let _ = (encoder, use_dda, allow_zero_copy);
         capture_command.args([
             "-hide_banner",
             "-loglevel",
@@ -3108,9 +3524,22 @@ fn record(
     let initial_dda = dda.is_some();
     #[cfg(not(windows))]
     let initial_dda = false;
+    #[cfg(windows)]
+    let initial_zero_copy = windows_zero_copy_dda(
+        (region.width, region.height),
+        output_size,
+        initial_dda,
+        hardware.as_deref(),
+    );
+    #[cfg(not(windows))]
+    let initial_zero_copy = false;
     // Launch the encoder first: it needs hundreds of milliseconds to load, open the
     // desktop duplication and the GPU encoder, and the audio devices open meanwhile.
-    let mut encoder = crate::encoder_job::Encoder::spawn(&mut capture_command(hardware.as_deref(), initial_dda)?)?;
+    let mut encoder = crate::encoder_job::Encoder::spawn(&mut capture_command(
+        hardware.as_deref(),
+        initial_dda,
+        initial_zero_copy,
+    )?)?;
     let launched_at = Instant::now();
     let mut stats = capture_stats(&mut encoder.child)?;
     let mut header = None;
@@ -3143,18 +3572,23 @@ fn record(
     #[cfg(target_os = "macos")]
     let mut native_video = crate::screen_capture::macos::Video::start(region, capture_size,
         encoder.child.stdin.take().ok_or("No se pudo abrir el codificador")?)?;
-    // On Windows try ddagrab + hardware first, falling back to gdigrab + hardware
-    // and finally gdigrab + libx264 if DDA or GPU sessions are unavailable.
-    let mut fallbacks: std::collections::VecDeque<(Option<String>, bool)> = std::collections::VecDeque::new();
+    // On Windows try ddagrab + NVENC zero-copy first (when eligible), falling back
+    // to ddagrab + hwdownload, then gdigrab + hardware, and finally gdigrab + libx264.
+    let mut fallbacks: std::collections::VecDeque<(Option<String>, bool, bool)> = std::collections::VecDeque::new();
     #[cfg(windows)]
     {
         if dda.is_some() {
-            if let Some(hw) = &hardware {
-                fallbacks.push_back((Some(hw.clone()), false));
+            if initial_zero_copy {
+                if let Some(hw) = &hardware {
+                    fallbacks.push_back((Some(hw.clone()), true, false));
+                }
             }
-            fallbacks.push_back((None, false));
+            if let Some(hw) = &hardware {
+                fallbacks.push_back((Some(hw.clone()), false, false));
+            }
+            fallbacks.push_back((None, false, false));
         } else if hardware.is_some() {
-            fallbacks.push_back((None, false));
+            fallbacks.push_back((None, false, false));
         }
     }
     let mut fallback_attempt = 0u32;
@@ -3195,10 +3629,10 @@ fn record(
             }
             let exited = encoder.child.try_wait().map_err(|e| e.to_string())?.is_some();
             if !fallbacks.is_empty() && (exited || since(launched).elapsed() > Duration::from_secs(3)) {
-                if let Some((next_encoder, next_dda)) = fallbacks.pop_front() {
+                if let Some((next_encoder, next_dda, next_zero_copy)) = fallbacks.pop_front() {
                     #[cfg(windows)]
                     {
-                        if using_dda && using_hardware == next_encoder.is_some() {
+                        if using_dda && !next_dda && using_hardware == next_encoder.is_some() {
                             dda_fallback = dda.map(|(index, _, _)| dda_key(index));
                         } else {
                             dda_fallback = None;
@@ -3227,6 +3661,7 @@ fn record(
                     encoder = crate::encoder_job::Encoder::spawn(&mut capture_command(
                         next_encoder.as_deref(),
                         next_dda,
+                        next_zero_copy,
                     )?)?;
                     launched = Instant::now();
                     stats = capture_stats(&mut encoder.child)?;
@@ -3852,16 +4287,28 @@ mod tests {
     }
     #[test]
     fn windows_video_filter_skips_noop_scale_and_keeps_dda_hwdownload() {
-        assert_eq!(windows_video_filter((1920, 1080), (1920, 1080), false), None);
+        // Zero-copy eligibility: strictly ddagrab + h264_nvenc + matching dimensions.
+        assert!(windows_zero_copy_dda((1920, 1080), (1920, 1080), true, Some("h264_nvenc")));
+        assert!(!windows_zero_copy_dda((1920, 1080), (1920, 1080), false, Some("h264_nvenc")));
+        assert!(!windows_zero_copy_dda((129, 131), (130, 132), true, Some("h264_nvenc")));
+        assert!(!windows_zero_copy_dda((1920, 1080), (1920, 1080), true, Some("h264_amf")));
+        assert!(!windows_zero_copy_dda((1920, 1080), (1920, 1080), true, Some("h264_qsv")));
+        assert!(!windows_zero_copy_dda((1920, 1080), (1920, 1080), true, None));
+
+        // Zero-copy ddagrab -> NVENC omits hwdownload,format=bgra completely.
+        assert_eq!(windows_video_filter((1920, 1080), (1920, 1080), true, true), None);
+        // Non-zero-copy ddagrab (AMF/QSV/libx264/fallback) keeps hwdownload,format=bgra.
+        assert_eq!(windows_video_filter((1920, 1080), (1920, 1080), false, false), None);
         assert_eq!(
-            windows_video_filter((1920, 1080), (1920, 1080), true).as_deref(),
+            windows_video_filter((1920, 1080), (1920, 1080), true, false).as_deref(),
             Some("hwdownload,format=bgra")
         );
         assert_eq!(
-            windows_video_filter((129, 131), (130, 132), false).as_deref(),
+            windows_video_filter((129, 131), (130, 132), false, false).as_deref(),
             Some("pad=ceil(iw/2)*2:ceil(ih/2)*2")
         );
-        let reframed = windows_video_filter((160, 90), (130, 132), true).unwrap();
+        // Resize/pad always forces hwdownload even if zero_copy was passed true.
+        let reframed = windows_video_filter((160, 90), (130, 132), true, true).unwrap();
         assert!(reframed.starts_with("hwdownload,format=bgra,pad=") && reframed.contains("scale=130:132"));
     }
     #[test]
@@ -3879,6 +4326,140 @@ mod tests {
                 tauri::PhysicalSize::new(1920, 1080)
             )
             .is_err());
+        }
+    }
+    #[test]
+    fn ring_region_keeps_fullscreen_handles_visible_and_partial_area_ring_intact() {
+        // Fullscreen 1366x768 at 1x DPI: thin 4px border + 8 explicit 18x18 handle regions.
+        let full = ring_region_parts(
+            Rect { x: 0., y: 0., width: 1366., height: 768. },
+            (1366., 768.),
+            1.0,
+        );
+        assert_eq!(full.outer, (0, 0, 1366, 768));
+        assert_eq!(full.inner, Some((4, 4, 1362, 764)));
+        assert_eq!(full.round_radius, 0);
+        assert_eq!(full.handles.len(), 8);
+        // Every handle square stays strictly inside the monitor and covers its center.
+        for &(l, t, r, b) in &full.handles {
+            assert!(l >= 0 && t >= 0 && r <= 1366 && b <= 768, "out of bounds: {:?}", (l, t, r, b));
+            assert!(r - l >= 16 && b - t >= 16, "too small: {:?}", (l, t, r, b));
+        }
+        // Corner NW=(0,0,17,17), SE=(1349,751,1366,768), bottom-center S around x=683.
+        assert_eq!(full.handles[0], (0, 0, 17, 17));
+        assert_eq!(full.handles[4], (1349, 751, 1366, 768));
+        assert!(full.handles[5].0 < 683 && full.handles[5].2 > 683 && full.handles[5].3 == 768);
+
+        // Partial area away from monitor edges: classic 8px rounded ring, no extra tabs.
+        let partial = ring_region_parts(
+            Rect { x: 200., y: 150., width: 600., height: 400. },
+            (1366., 768.),
+            1.25,
+        );
+        assert_eq!(partial.outer, (240, 177, 1010, 698));
+        assert_eq!(partial.inner, Some((260, 198, 990, 677)));
+        assert_eq!(partial.round_radius, 35);
+        assert!(partial.handles.is_empty());
+
+        // Tiny 16x16 region does not invert inner cutout.
+        let tiny = ring_region_parts(
+            Rect { x: 100., y: 100., width: 16., height: 16. },
+            (1366., 768.),
+            1.0,
+        );
+        assert_eq!(tiny.inner, None);
+    }
+    #[test]
+    #[cfg(windows)]
+    fn capture_tool_exstyle_guard_strips_appwindow_and_preserves_input_flags() {
+        use windows::{
+            core::w,
+            Win32::{
+                Foundation::RECT,
+                UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, GetClientRect, GetForegroundWindow,
+                    GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE,
+                    GWL_STYLE, SW_SHOW, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW,
+                    WS_EX_CLIENTEDGE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
+                    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+                },
+            },
+        };
+        struct Owned(windows::Win32::Foundation::HWND);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        unsafe {
+            // Exact tao borderless window styles before our guard: WS_CAPTION | WS_SYSMENU | WS_EX_APPWINDOW.
+            let tao_style = WS_OVERLAPPED | WS_CLIPSIBLINGS | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+            let tao_ex = WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+            let hwnd = Owned(
+                CreateWindowExW(
+                    tao_ex,
+                    w!("STATIC"),
+                    w!("Seleccionar area · Whispera"),
+                    tao_style,
+                    -32000,
+                    -32000,
+                    400,
+                    300,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            );
+            apply_capture_tool_styles(hwnd.0);
+            let st = GetWindowLongPtrW(hwnd.0, GWL_STYLE) as u32;
+            let ex = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE) as u32;
+            assert_ne!(st & WS_POPUP.0, 0);
+            assert_eq!(st & (WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0), 0);
+            assert_eq!(st & WS_VISIBLE.0, 0);
+            assert_ne!(ex & WS_EX_TOOLWINDOW.0, 0);
+            assert_eq!(ex & (WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0), 0);
+            assert_ne!(ex & WS_EX_NOACTIVATE.0, 0);
+            assert_ne!(ex & WS_EX_TOPMOST.0, 0);
+            let mut client = RECT::default();
+            GetClientRect(hwnd.0, &mut client).unwrap();
+            assert_eq!((client.right - client.left, client.bottom - client.top), (400, 300), "zero non-client caption inset");
+
+            // Simulate tao's apply_diff rewriting BOTH GWL_STYLE (restoring WS_CAPTION + WS_VISIBLE)
+            // and GWL_EXSTYLE (restoring WS_EX_APPWINDOW + WS_EX_WINDOWEDGE + WS_EX_LAYERED|TRANSPARENT).
+            let _ = SetWindowLongPtrW(hwnd.0, GWL_STYLE, (tao_style.0 | WS_VISIBLE.0) as isize);
+            let _ = SetWindowLongPtrW(
+                hwnd.0,
+                GWL_EXSTYLE,
+                (WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0 | WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize,
+            );
+            let st2 = GetWindowLongPtrW(hwnd.0, GWL_STYLE) as u32;
+            let ex2 = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE) as u32;
+            assert_ne!(st2 & WS_POPUP.0, 0);
+            assert_ne!(st2 & WS_VISIBLE.0, 0, "WS_VISIBLE from tao show() is preserved");
+            assert_eq!(st2 & (WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0), 0, "WS_CAPTION stays stripped");
+            assert_ne!(ex2 & WS_EX_TOOLWINDOW.0, 0);
+            assert_eq!(ex2 & (WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0), 0);
+            assert_ne!(ex2 & WS_EX_LAYERED.0, 0);
+            assert_ne!(ex2 & WS_EX_TRANSPARENT.0, 0);
+            assert_ne!(ex2 & WS_EX_NOACTIVATE.0, 0);
+
+            // Clearing WS_VISIBLE from tao hide() is also preserved.
+            let _ = SetWindowLongPtrW(hwnd.0, GWL_STYLE, tao_style.0 as isize);
+            assert_eq!(GetWindowLongPtrW(hwnd.0, GWL_STYLE) as u32 & WS_VISIBLE.0, 0);
+
+            // ShowWindow(SW_SHOW) while WS_EX_NOACTIVATE is set makes the window visible
+            // without stealing foreground focus from the active app, with 0 non-client chrome.
+            let fg_before = GetForegroundWindow();
+            let _ = ShowWindow(hwnd.0, SW_SHOW);
+            assert!(IsWindowVisible(hwnd.0).as_bool());
+            assert_eq!(GetForegroundWindow(), fg_before);
+            GetClientRect(hwnd.0, &mut client).unwrap();
+            assert_eq!((client.right - client.left, client.bottom - client.top), (400, 300));
         }
     }
 }

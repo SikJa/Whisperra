@@ -9,7 +9,6 @@
     "skipLibCheck": true,
     "esModuleInterop": true,
     "noEmit": true,
-    "baseUrl": ".",
     "paths": { "@/*": ["./vendor/*"], "react": ["./node_modules/@types/react"], "react/*": ["./node_modules/@types/react/*"], "motion/react": ["./node_modules/motion/dist/react.d.ts"], "clsx": ["./node_modules/clsx"], "tailwind-merge": ["./node_modules/tailwind-merge"] }
   },
   "include": ["src", "vite.config.ts"]

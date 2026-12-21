@@ -20,9 +20,9 @@ void (async()=>{
   } else if(view==='screen-select'||view==='screen-indicator'){
     const {ScreenOverlay,ScreenIndicator}=await import('./ScreenCaptureViews');
     element=view==='screen-select'?<ScreenOverlay/>:<ScreenIndicator/>;
-  } else if(view==='screen-ink'||view==='screen-tools'||view==='screen-hud'){
+  } else if(view==='screen-tools'||view==='screen-hud'||view==='screen-ink'){
     const {ScreenInk,ScreenTools,ScreenHud}=await import('./ScreenEditor');
-    element=view==='screen-ink'?<ScreenInk/>:view==='screen-tools'?<ScreenTools/>:<ScreenHud/>;
+    element=view==='screen-tools'?<ScreenTools/>:view==='screen-hud'?<ScreenHud/>:<ScreenInk/>;
   }
   createRoot(document.getElementById('root')!).render(element);
 })();

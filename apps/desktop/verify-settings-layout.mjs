@@ -20,8 +20,9 @@ try{
   });
   await page.goto(process.env.WHISPERA_TEST_URL||`http://127.0.0.1:${server.httpServer.address().port}`);
   assert.equal(await page.getByRole('button',{name:'General',exact:true}).count(),0,'empty General route must not return');
+  await page.getByRole('button',{name:'Todas las secciones'}).click();
   await page.getByRole('button',{name:'Historial',exact:true}).click();
-  const sidebar=page.locator('.settings-sidebar');
+  const sidebar=page.locator('.q-rail');
   const top=(await sidebar.boundingBox()).y;
   const main=page.getByRole('region',{name:'Contenido de configuración'});
   await main.evaluate(e=>{e.scrollTop=e.scrollHeight;});
@@ -33,6 +34,7 @@ try{
   }
   assert.equal(await page.evaluate(()=>window.calls.filter(c=>c.command==='screen_recent').length),1,'history tabs should keep their loaded list');
   for(const name of ['Sonidos','Capturas y video','Apariencia','Historial','Actualizaciones']){
+    if(['Historial','Actualizaciones'].includes(name))await sidebar.getByRole('button',{name:'Todas las secciones'}).click();
     await page.getByRole('button',{name,exact:true}).click();
     assert.equal((await sidebar.boundingBox()).y,top);
     assert.equal(await page.locator('.settings-section').evaluate(e=>getComputedStyle(e).opacity),'1','section must never start invisible');
@@ -44,11 +46,8 @@ try{
   assert.equal(await page.locator('#recorder-scale').evaluate(e=>e.style.getPropertyValue('--range-progress')),'0%');
   await page.getByText('Mín. 60 %',{exact:true}).waitFor();
   await page.keyboard.press('End');assert.equal(await page.locator('#recorder-scale').inputValue(),'1.25');
-  await page.getByRole('button',{name:'Contraer sidebar',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('.settings-sidebar').getBoundingClientRect().width<65);
-  await sidebar.getByRole('button',{name:'Sonidos',exact:true}).hover();
-  await page.locator('.sidebar-tooltip').waitFor();
-  assert.ok((await page.locator('.sidebar-tooltip').boundingBox()).x>(await sidebar.boundingBox()).x+64,'tooltip must not be clipped inside the rail');
+  assert.ok((await sidebar.boundingBox()).width<65,'icon rail remains compact');
+  assert.equal(await sidebar.getByRole('button',{name:'Sonidos',exact:true}).getAttribute('title'),'Sonidos');
   await sidebar.getByRole('button',{name:'Sonidos',exact:true}).click();
   await page.getByRole('heading',{name:'Sonidos',exact:true}).waitFor();
   await page.getByRole('button',{name:'Maximizar ventana'}).click();
@@ -56,14 +55,14 @@ try{
   await page.getByRole('button',{name:'Minimizar ventana'}).click();
   await page.getByRole('button',{name:'Cerrar configuración'}).click();
   assert.ok(await page.evaluate(()=>window.calls.some(c=>c.command==='settings_window_action'&&c.args.action==='close')));
-  await page.getByRole('button',{name:'Expandir sidebar',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('.settings-sidebar').getBoundingClientRect().width>223);
+  assert.ok((await sidebar.boundingBox()).width<65);
   await page.screenshot({path:'../../.local/settings-0.2.18.png'});
   await page.setViewportSize({width:620,height:520});
+  await page.getByRole('button',{name:'Todas las secciones'}).click();
   await page.getByRole('button',{name:'Historial',exact:true}).click();
   await main.evaluate(e=>{e.scrollTop=e.scrollHeight;});
-  await sidebar.locator('nav').evaluate(e=>{e.scrollTop=e.scrollHeight;});
+  await sidebar.evaluate(e=>{e.scrollTop=e.scrollHeight;});
   assert.equal(await page.evaluate(()=>document.scrollingElement.scrollHeight),520,'no outer scrolling at minimum window size');
   await page.screenshot({path:'../../.local/settings-0.2.18-small.png'});
-  console.log('PASS: fixed shell, internal scrolling, persistent history, silent route changes, bounded slider, collapsible navigation, tooltips and window controls. Native IPC mocked.');
+  console.log('PASS: fixed shell, internal scrolling, persistent history, silent route changes, bounded slider, icon navigation, titles and window controls. Native IPC mocked.');
 }finally{await browser.close();await server?.close();}

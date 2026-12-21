@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import SykaWhatsNew from "./SykaWhatsNew";
+import { lazy, Suspense, useEffect } from "react";
+const SykaWhatsNew=lazy(()=>import("./SykaWhatsNew"));
 import { closeWhatsNew, openWhatsNew, shouldShowWhatsNew, useWhatsNew } from "./whats-new-store";
 import type { WhatsNewSection } from "./whats-new-pages";
 
@@ -27,5 +27,5 @@ export function WhatsNewHost({ version, onOpenSettings }: { version: string; onO
       document.removeEventListener("visibilitychange", arm);
     };
   }, [version]);
-  return <SykaWhatsNew key={session} open={open} onClose={closeWhatsNew} onOpenSettings={onOpenSettings} />;
+  return open?<Suspense fallback={null}><SykaWhatsNew key={session} open={open} onClose={closeWhatsNew} onOpenSettings={onOpenSettings} /></Suspense>:null;
 }

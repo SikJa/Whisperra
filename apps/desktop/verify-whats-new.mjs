@@ -34,7 +34,7 @@ try {
   await page.reload();
   await page.waitForTimeout(1500);
   assert.equal(await card.count(),0,'Seen versions stay closed');
-  await page.getByRole('button',{name:'Actualizaciones',exact:true}).click();
+  await page.getByRole('button',{name:'Todas las secciones'}).click();await page.getByRole('button',{name:'Actualizaciones',exact:true}).click();
   await page.getByRole('button',{name:'Ver novedades',exact:true}).click();
   await page.getByRole('heading',{name:titles[0],exact:true}).waitFor();
   await page.keyboard.press('Escape');

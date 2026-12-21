@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { ArrowDownToLine, ArrowUpRight, AudioLines, Check, ChevronRight, CircleAlert, Copy, FileText, History, Pencil } from 'lucide-react';
 import { Button } from '../vendor/components/ui/button';
 import { native, saveTranscript, type Transcript } from './client';
@@ -16,6 +17,7 @@ type Job =
   | { phase: 'processing'; path: string; started: number }
   | { phase: 'error'; path: string; detail: string }
   | { phase: 'done'; result: CompletedImport };
+type FileProgress = { stage: 'decoding' | 'transcribing' | 'fallback' | 'retrying' | 'joining'; part: number; total: number; provider: string; message: string };
 type HistoryView = { recent: RecentFile[]; linked?: { result: CompletedImport; item: Transcript }; failed?: boolean };
 
 function importErrorMessage(error: unknown) {
@@ -73,6 +75,7 @@ export default function FileImport({ onOpenHistory }: { onOpenHistory: (item?: T
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState('');
   const [saved, setSaved] = useState(false);
+  const [progress, setProgress] = useState<FileProgress>();
 
   const resultTitle = useId();
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -87,6 +90,7 @@ export default function FileImport({ onOpenHistory }: { onOpenHistory: (item?: T
     busy.current = true;
     const started = Date.now();
     setJob({ phase: 'processing', path, started });
+    setProgress(undefined);
     setActionError('');
     setEditing(false);
     setCopiedText(undefined);
@@ -103,6 +107,11 @@ export default function FileImport({ onOpenHistory }: { onOpenHistory: (item?: T
       busy.current = false;
     }
   }, []);
+  useEffect(() => {
+    if (!native || job.phase !== 'processing') return;
+    const off = listen<FileProgress>('file-transcribe-progress', event => setProgress(event.payload)).catch(() => undefined);
+    return () => { void off.then(stop => stop?.()); };
+  }, [job.phase]);
   const { area, preview } = useMediaDrop(transcribe, setActionError, job.phase === 'processing' || browsing || saving);
 
   useEffect(() => {
@@ -228,7 +237,13 @@ export default function FileImport({ onOpenHistory }: { onOpenHistory: (item?: T
               <i/><i/><i/><i/><i/>
             </div>
           </div>
-          <p className="file-job-note">El tiempo depende de la duración del archivo.</p>
+          {progress && progress.total > 1 && <progress className="file-progress" max={progress.total}
+            value={progress.stage === 'joining' ? progress.total : Math.max(0, progress.part - 1)}
+            aria-label={`Parte ${progress.part} de ${progress.total}`}/>}
+          <p className="file-job-note" aria-live="polite" data-stage={progress?.stage}>
+            {progress?.message ?? 'El tiempo depende de la duración del archivo.'}
+            {progress?.stage === 'fallback' && ' El motor elegido no pudo con esta parte; sigue otro sin que hagas nada.'}
+          </p>
         </div>}
         {job.phase === 'error' && <div className="file-work-state">
           <div role="alert">

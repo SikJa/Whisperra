@@ -54,120 +54,17 @@
   border-radius: 0 0 24px 24px;
 }
 
-/* Reverse curves (flares) connecting blade to screen edge */
-.flare-top, .flare-bottom {
-  position: absolute;
-  left: -30px;
-  width: 60px;
-  height: 30px;
-  pointer-events: none;
-  z-index: -1;
-  display: flex;
-  background: linear-gradient(to right, #000000 30px, transparent 30px);
-  justify-content: flex-end;
-  opacity: 0;
-  transition: opacity 0.2s ease;
-}
-.flare-top.flare-right, .flare-bottom.flare-right {
-  left: auto;
-  right: -30px;
-  background: linear-gradient(to left, #000000 30px, transparent 30px);
-  justify-content: flex-start;
-}
-.flare-top {
-  top: -30px;
-}
-.flare-bottom {
-  bottom: -30px;
-}
-.flare-top svg, .flare-bottom svg {
-  width: 30px;
-  height: 30px;
-  display: block;
-}
-
-/* Horizontal reverse curves (flares) connecting horizontal blade to screen edge */
-.flare-horizontal {
-  position: absolute;
-  width: 32px;
-  height: 30px;
-  pointer-events: none;
-  z-index: -1;
-  opacity: 0;
-  transition: opacity 0.2s ease;
-}
-.flare-horizontal svg {
-  width: 32px;
-  height: 30px;
-  display: block;
-}
-.flare-top-left {
-  left: -30px;
-  top: 0;
-}
-.flare-top-right {
-  right: -30px;
-  top: 0;
-}
-
-.blade-container.is-open .flare-top,
-.blade-container.is-open .flare-bottom,
-.blade-container.is-open .flare-horizontal,
-.blade-container.is-transitioning .flare-top,
-.blade-container.is-transitioning .flare-bottom,
-.blade-container.is-transitioning .flare-horizontal {
-  opacity: 1;
-}
-
-/* Parent container solid block extension to prevent screen edge blur transparency */
+/* The same continuous surface faces either edge. */
 .blade-container::before {
-  opacity: 0;
-  transition: opacity 0.2s ease;
-}
-.blade-container.is-open::before,
-.blade-container.is-transitioning::before {
-  opacity: 1;
-}
-
-.blade-container.blade-left::before {
   content: '';
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -30px;
-  width: 31px;
-  background: #000000;
+  inset: -14px 0;
   pointer-events: none;
-  z-index: -2;
+  clip-path: var(--shelf-outline);
+  background: linear-gradient(165deg, rgba(31,31,34,.93), rgba(24,24,27,.93) 60%, rgba(18,18,20,.95));
 }
-.blade-container.blade-right::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: auto;
-  right: -30px;
-  width: 31px;
-  background: #000000;
-  pointer-events: none;
-  z-index: -2;
-}
-.blade-container.blade-top::before {
-  content: '';
-  position: absolute;
-  top: -30px;
-  bottom: auto;
-  left: 0;
-  right: 0;
-  width: auto;
-  height: 30px;
-  background: #000000;
-  pointer-events: none;
-  z-index: -2;
-  display: block;
-}
-
-
+.blade-container.blade-right::before { transform: scaleX(-1); }
+.blade-container.blade-top::before { inset: 0 -14px; }
 
 /* Header */
 .header {

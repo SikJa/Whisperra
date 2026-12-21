@@ -8,6 +8,7 @@ try{
  const page=await browser.newPage();await page.addInitScript(installNativeMock,{});
  await page.addInitScript(()=>{window.failPrefs=true;const original=window.__TAURI_INTERNALS__.invoke;window.__TAURI_INTERNALS__.invoke=async(command,args)=>{if(command==='library_preferences'){if(window.failPrefs)throw Error('Lectura de prueba fallida');return{captureGlobal:false,incognito:true,historyLimit:400,autoDeleteHours:0,clearUnpinnedOnRestart:false,transcribeVideo:false,videoTranscriptAttachment:false};}return original(command,args);};});
  await page.goto(process.env.WHISPERA_TEST_URL||`http://127.0.0.1:${server.httpServer.address().port}`,{timeout:90000});
+ await page.getByRole('button',{name:'Todas las secciones'}).click();
  await page.getByRole('button',{name:'Portapapeles',exact:true}).click();await page.getByRole('tab',{name:'Configuración',exact:true}).click();
  await page.getByRole('alert').filter({hasText:'Lectura de prueba fallida'}).waitFor();
  assert.equal(await page.locator('#library-limit').isDisabled(),true,'Failed read must never enable defaults that overwrite saved settings');

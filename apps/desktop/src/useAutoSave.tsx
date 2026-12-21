@@ -20,5 +20,5 @@ export function useAutoSave<T>(save:(value:T)=>Promise<unknown>) {
   return {queue,flush,status,error};
 }
 export function AutoSaveStatus({save}:{save:{status:string;error:boolean;flush:()=>Promise<void>}}){
-  return save.status?<span role="status" className="muted-note">{save.status}{save.error&&<button onClick={()=>void save.flush()}>Reintentar</button>}</span>:null;
+  return save.status&&(save.error||!location.pathname.endsWith("/ajustes.html"))?<span role="status" className="muted-note">{save.status}{save.error&&<button onClick={()=>void save.flush()}>Reintentar</button>}</span>:null;
 }

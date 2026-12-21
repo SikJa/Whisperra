@@ -1,25 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Eye, EyeOff, LoaderCircle, Plus, Plug, Trash2 } from "lucide-react";
+import { AudioLines, Check, Cloud, Copy, Eye, EyeOff, LoaderCircle, Plug, Server, Trash2 } from "lucide-react";
 import * as api from "./client";
 import type { Settings, SttAuthMode, SttProfile, SttProviderKind, SttTestResult } from "./client";
 import GroqKeyGuide from "./GroqKeyGuide";
+import KeyRotation from "./KeyRotation";
 import WhisperaSelect from "./WhisperaSelect";
 import { credentialStore } from "./platform";
 import "./stt-providers.css";
 
 const GROQ_ID = "groq";
 
-const GROQ_MODELS = [
+export const GROQ_MODELS = [
   { value: "whisper-large-v3-turbo", label: "Whisper Large v3 Turbo" },
   { value: "whisper-large-v3", label: "Whisper Large v3" },
 ] as const;
 
+/** Protocols a custom endpoint can speak. Subscription providers (Codex,
+ * Claude) are added from their own preset and always use the local session. */
 const PROVIDER_KINDS: { value: SttProviderKind; label: string }[] = [
   { value: "openai_compat", label: "OpenAI-compatible (/audio/transcriptions)" },
   { value: "deepgram", label: "Deepgram (/listen)" },
   { value: "elevenlabs", label: "ElevenLabs (/speech-to-text)" },
-  { value: "codex", label: "Codex (cuenta ChatGPT)" },
-  { value: "claude", label: "Claude (suscripción)" },
 ];
 
 const AUTH_MODES: { value: SttAuthMode; label: string }[] = [
@@ -30,16 +31,9 @@ const AUTH_MODES: { value: SttAuthMode; label: string }[] = [
   { value: "none", label: "Sin autenticación" },
 ];
 
-const RESPONSE_FORMATS = [
-  { value: "auto", label: "Automático" },
-  { value: "verbose_json", label: "verbose_json (con tiempos)" },
-  { value: "json", label: "json (GPT-4o / simple)" },
-  { value: "text", label: "text (texto plano)" },
-] as const;
-
 type PresetKey = "codex" | "claude" | "openai" | "deepgram" | "elevenlabs" | "local_http" | "custom";
 
-const PRESETS: { key: PresetKey; label: string; build: (id: string) => SttProfile }[] = [
+export const PRESETS: { key: PresetKey; label: string; build: (id: string) => SttProfile }[] = [
   {
     key: "codex",
     label: "Codex",
@@ -154,7 +148,7 @@ const PRESETS: { key: PresetKey; label: string; build: (id: string) => SttProfil
   },
 ];
 
-const MAX_PROFILES = 32;
+export const MAX_PROFILES = 32;
 
 /** Default endpoint of each protocol, used when switching protocol on a profile
  * that still points at another protocol's default endpoint. */
@@ -172,6 +166,52 @@ export function isSubscriptionKind(kind: SttProviderKind): boolean {
 
 function isSubscription(profile: SttProfile): boolean {
   return isSubscriptionKind(profile.kind);
+}
+
+/** How to connect a subscription provider: numbered steps with copyable commands.
+ * Whispera only reads the CLI session; it never signs in or refreshes it itself. */
+function SessionSteps({ kind, ready }: { kind: "codex" | "claude"; ready: boolean }) {
+  const [copied, setCopied] = useState("");
+  const copy = (command: string) => {
+    void navigator.clipboard?.writeText(command).then(() => {
+      setCopied(command);
+      window.setTimeout(() => setCopied((value) => (value === command ? "" : value)), 1400);
+    }).catch(() => {});
+  };
+  const Command = ({ value }: { value: string }) => (
+    <button type="button" className="stt-step-cmd" onClick={() => copy(value)} aria-label={`Copiar ${value}`}>
+      <code>{value}</code>
+      {copied === value ? <Check size={13} /> : <Copy size={13} />}
+    </button>
+  );
+  const name = kind === "codex" ? "Codex" : "Claude";
+  return (
+    <div className="stt-subscription-note" data-ready={ready}>
+      <strong className="stt-steps-title">{ready ? `Sesión de ${name} conectada` : `Cómo conectar ${name}`}</strong>
+      <p>
+        {kind === "codex"
+          ? "Whispera usa la sesión de Codex CLI de tu cuenta de ChatGPT. No hace falta clave API."
+          : "Whispera usa la sesión de Claude Code de tu plan de Claude. No hace falta clave API."}
+      </p>
+      {!ready && (
+        <ol className="stt-steps">
+          {kind === "codex" ? (
+            <>
+              <li>Abrí una terminal y ejecutá <Command value="codex login" /></li>
+              <li>Iniciá sesión con tu cuenta de ChatGPT en el navegador que se abre.</li>
+              <li>Volvé acá y tocá <em>Probar conexión</em>.</li>
+            </>
+          ) : (
+            <>
+              <li>Abrí una terminal y ejecutá <Command value="claude" /> para abrir Claude Code.</li>
+              <li>Si no tenés sesión o venció, ejecutá <Command value="/login" /> y entrá con la cuenta de tu suscripción de Claude (Pro o Max).</li>
+              <li>Volvé acá y tocá <em>Probar conexión</em>.</li>
+            </>
+          )}
+        </ol>
+      )}
+    </div>
+  );
 }
 
 /** Keyless profiles (and subscription kinds, whose "key" status comes from the
@@ -298,14 +338,48 @@ export function resolveActiveSttProfile(settings: Settings): SttProfile {
   return custom ?? defaultGroqProfile(settings.model);
 }
 
-function kindBadge(profile: SttProfile): string {
-  if (profile.id === GROQ_ID) return "Groq";
-  if (profile.kind === "deepgram") return "Deepgram";
-  if (profile.kind === "elevenlabs") return "ElevenLabs";
-  if (profile.kind === "codex") return "Codex";
-  if (profile.kind === "claude") return "Claude";
-  if (profile.baseUrl.startsWith("http://")) return "Local HTTP";
-  return "OpenAI-compatible";
+type Brand = "groq" | "codex" | "claude" | "openai" | "elevenlabs" | "deepgram" | "local" | "custom";
+
+function profileBrand(profile: SttProfile): Brand {
+  if (profile.id === GROQ_ID || /groq\.com/.test(profile.baseUrl)) return "groq";
+  if (profile.kind === "codex") return "codex";
+  if (profile.kind === "claude") return "claude";
+  if (profile.kind === "deepgram") return "deepgram";
+  if (profile.kind === "elevenlabs") return "elevenlabs";
+  if (/api\.openai\.com/.test(profile.baseUrl)) return "openai";
+  if (profile.baseUrl.startsWith("http://")) return "local";
+  return "custom";
+}
+
+const PRESET_BRAND: Record<PresetKey, Brand> = {
+  codex: "codex",
+  claude: "claude",
+  openai: "openai",
+  deepgram: "deepgram",
+  elevenlabs: "elevenlabs",
+  local_http: "local",
+  custom: "custom",
+};
+
+/** Provider logo, tinted with the text color through a CSS mask. */
+function BrandMark({ brand }: { brand: Brand }) {
+  if (brand === "deepgram") return <AudioLines className="stt-brand" aria-hidden="true" />;
+  if (brand === "local") return <Server className="stt-brand" aria-hidden="true" />;
+  if (brand === "custom") return <Plug className="stt-brand" aria-hidden="true" />;
+  return (
+    <span
+      className="stt-brand stt-brand-logo"
+      aria-hidden="true"
+      style={{ "--brand-src": `url(/model-icons/${brand}.svg)` } as React.CSSProperties}
+    />
+  );
+}
+
+/** Custom endpoints are the only providers whose name and protocol are editable. */
+function isCustomEndpoint(profile: SttProfile): boolean {
+  if (/^(custom|local_http)(-|$)/.test(profile.id)) return true;
+  const brand = profileBrand(profile);
+  return brand === "custom" || brand === "local";
 }
 
 function hostFromUrl(raw: string): string {
@@ -350,7 +424,6 @@ export function SttProviders({
   const [savingKey, setSavingKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<SttTestResult | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(false);
   // Uncommitted text of the active profile's fields, committed on blur / Enter.
   const [edits, setEdits] = useState<Partial<Record<TextField, string>>>({});
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<TextField, string>>>({});
@@ -590,23 +663,24 @@ export function SttProviders({
     }
   };
 
+  const backupSummary = `${active.name} · ${isSubscription(active) ? "sesión de suscripción" : active.model}`;
+
   if (compact && !expanded) {
     return (
-      <div className="stt-section">
-        <h3>Respaldo remoto y endpoints</h3>
+      <div className="stt-section" data-compact="true">
+        <div className="eng-head"><h3>Respaldo en la nube</h3></div>
         <div className="swift-group">
           <div className="stt-compact-toggle">
-            <span>
-              Proveedor de respaldo: <strong>{active.name}</strong>{" "}
-              {isSubscription(active) ? "(suscripción)" : `(${active.model})`}
+            <Cloud size={16} className="stt-compact-icon" />
+            <span className="stt-compact-copy">
+              <strong>Proveedor de respaldo</strong>
+              <small>{backupSummary}</small>
             </span>
-            <button
-              type="button"
-              className="local-model-action"
-              data-variant="subtle"
-              onClick={() => setExpanded(true)}
-            >
-              Configurar
+            <span className="swift-status" data-tone={activeReady ? "ok" : "warn"}>
+              {activeReady ? "Listo" : "Incompleto"}
+            </span>
+            <button type="button" className="local-model-action" data-variant="subtle" onClick={() => setExpanded(true)}>
+              <span>Configurar</span>
             </button>
           </div>
         </div>
@@ -616,21 +690,13 @@ export function SttProviders({
 
   return (
     <div className="stt-section">
-      <div className="stt-head">
-        <h3>{compact ? "Respaldo remoto y endpoints" : "Proveedores y endpoints"}</h3>
-        <div className="stt-presets" role="group" aria-label="Agregar proveedor">
-          {PRESETS.map((preset) => (
-            <button
-              key={preset.key}
-              type="button"
-              className="stt-preset-btn"
-              onClick={() => addPreset(preset.key)}
-            >
-              <Plus size={12} />
-              {preset.label}
-            </button>
-          ))}
-        </div>
+      <div className="eng-head">
+        <h3>{compact ? "Respaldo en la nube" : "Proveedores"}</h3>
+        {compact && (
+          <button type="button" className="local-model-action" data-variant="subtle" onClick={() => setExpanded(false)}>
+            <span>Ocultar</span>
+          </button>
+        )}
       </div>
 
       <div className="swift-group" role="radiogroup" aria-label="Proveedor de transcripción activo">
@@ -648,11 +714,11 @@ export function SttProviders({
                 aria-checked={selected}
                 onClick={() => patch({ activeSttProfile: profile.id })}
               >
-                <span className="stt-row-radio">{selected && <Check size={12} />}</span>
+                <span className="stt-row-radio" aria-hidden="true">{selected && <Check size={11} strokeWidth={3} />}</span>
+                <BrandMark brand={profileBrand(profile)} />
                 <span className="stt-row-copy">
                   <span className="stt-row-title">
                     <span>{profile.name}</span>
-                    <span className="local-model-tag">{kindBadge(profile)}</span>
                   </span>
                   <small>
                     {subscription
@@ -664,7 +730,6 @@ export function SttProviders({
                 </span>
               </button>
               <span className="swift-status" data-tone={ready ? "ok" : "warn"}>
-                <i />
                 {subscription
                   ? ready
                     ? "Sesión lista"
@@ -685,14 +750,17 @@ export function SttProviders({
                   <Trash2 size={14} />
                 </button>
               ) : (
-                <span aria-hidden="true" />
+                <span className="stt-row-remove-slot" aria-hidden="true" />
               )}
             </div>
           );
         })}
       </div>
 
-      <div className="swift-group">
+      <div className="eng-head">
+        <h3>Conexión de {active.name}</h3>
+      </div>
+      <div className="swift-group stt-detail">
         {isGroq ? (
           <>
             <div className="form-row">
@@ -743,7 +811,10 @@ export function SttProviders({
                 )}
               </div>
             </div>
-            {!compact && (
+            {activeHasKey && (
+              <KeyRotation profileId={GROQ_ID} providerName="Groq" onChanged={() => void onRefresh()} />
+            )}
+            {!compact && !location.pathname.endsWith("/ajustes.html") && (
               <div className="swift-guide-wrap">
                 <GroqKeyGuide />
               </div>
@@ -751,6 +822,8 @@ export function SttProviders({
           </>
         ) : (
           <>
+            {isCustomEndpoint(active) && (
+              <>
             <div className="form-row">
               <label htmlFor="stt-name">
                 Nombre
@@ -812,25 +885,13 @@ export function SttProviders({
                 options={PROVIDER_KINDS}
               />
             </div>
+              </>
+            )}
             {isSubscription(active) ? (
-              <div className="stt-subscription-note">
-                {active.kind === "codex" ? (
-                  <>
-                    Usa la sesión de <strong>Codex CLI</strong> en este equipo (cuenta de ChatGPT). No se pide ni se usa
-                    ninguna clave API de OpenAI ni se ejecuta Codex: Whispera lee tu sesión local en cada dictado. Si no
-                    hay sesión o venció, ejecutá <code>codex login</code> en una terminal.
-                  </>
-                ) : (
-                  <>
-                    Usa la sesión de <strong>Claude Code</strong> en este equipo (tu plan de Claude). No se pide clave ni se
-                    ejecuta Claude: Whispera lee tu sesión local en cada dictado. Para habilitar el dictado por voz, abrí
-                    Claude Code y ejecutá <code>/voice call</code> una vez; si la sesión venció, ejecutá <code>claude</code>.
-                  </>
-                )}
-              </div>
+              <SessionSteps kind={active.kind === "codex" ? "codex" : "claude"} ready={readyFor(active, hasSavedKey(active.id))} />
             ) : (
               <>
-                <div className="form-row">
+                {isCustomEndpoint(active) && <div className="form-row">
                   <label htmlFor="stt-url">
                     URL base
                     <span>HTTPS en internet; HTTP permitido en localhost o red local</span>
@@ -844,7 +905,7 @@ export function SttProviders({
                     placeholder="https://api.openai.com/v1"
                     {...fieldProps("baseUrl")}
                   />
-                </div>
+                </div>}
                 <div className="form-row">
                   <label htmlFor="stt-model">
                     Modelo
@@ -859,7 +920,7 @@ export function SttProviders({
                     {...fieldProps("model")}
                   />
                 </div>
-                <div className="form-row">
+                {isCustomEndpoint(active) && <div className="form-row">
                   <label htmlFor="stt-auth">Autenticación</label>
                   <WhisperaSelect
                     id="stt-auth"
@@ -875,7 +936,7 @@ export function SttProviders({
                     }
                     options={AUTH_MODES}
                   />
-                </div>
+                </div>}
                 {active.authMode === "header" && (
                   <div className="form-row">
                     <label htmlFor="stt-auth-header">
@@ -938,51 +999,11 @@ export function SttProviders({
                     </div>
                   </div>
                 )}
+                {active.authMode !== "none" && activeHasKey && (
+                  <KeyRotation profileId={active.id} providerName={active.name} onChanged={() => void onRefresh()} />
+                )}
               </>
             )}
-            <div className="stt-advanced-wrap">
-              <button
-                type="button"
-                className="stt-advanced-toggle"
-                aria-expanded={showAdvanced}
-                onClick={() => setShowAdvanced((v) => !v)}
-              >
-                {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                Opciones avanzadas
-              </button>
-              {showAdvanced && (
-                <div className="stt-advanced-body">
-                  {active.kind === "openai_compat" && (
-                    <div className="form-row">
-                      <label htmlFor="stt-response-format">Formato de respuesta</label>
-                      <WhisperaSelect
-                        id="stt-response-format"
-                        label="Formato de respuesta"
-                        value={active.responseFormat}
-                        onChange={(responseFormat) => updateActiveProfile({ responseFormat })}
-                        options={RESPONSE_FORMATS}
-                      />
-                    </div>
-                  )}
-                  <div className="form-row">
-                    <label htmlFor="stt-timeout">
-                      Tiempo máximo (seg.)
-                      <span>Entre 10 y 300 segundos</span>
-                      {fieldError("timeoutSecs")}
-                    </label>
-                    <input
-                      id="stt-timeout"
-                      className="stt-field-input-sm"
-                      type="number"
-                      inputMode="numeric"
-                      min={10}
-                      max={300}
-                      {...fieldProps("timeoutSecs")}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
           </>
         )}
 
@@ -996,18 +1017,8 @@ export function SttProviders({
               onClick={() => void runTest()}
             >
               {testing ? <LoaderCircle size={14} className="update-spinner" /> : <Plug size={14} />}
-              Probar conexión
+              <span>Probar conexión</span>
             </button>
-            {compact && (
-              <button
-                type="button"
-                className="local-model-action"
-                data-variant="ghost"
-                onClick={() => setExpanded(false)}
-              >
-                Ocultar
-              </button>
-            )}
           </div>
           {testResult && (
             <span className="stt-test-result" role="status" data-ok={testResult.ok}>
@@ -1015,6 +1026,23 @@ export function SttProviders({
             </span>
           )}
         </div>
+      </div>
+
+      <div className="eng-head">
+        <h3>Agregar proveedor</h3>
+      </div>
+      <div className="stt-presets" role="group" aria-label="Agregar proveedor">
+        {PRESETS.map((preset) => (
+          <button
+            key={preset.key}
+            type="button"
+            className="stt-preset-btn"
+            onClick={() => addPreset(preset.key)}
+          >
+            <BrandMark brand={PRESET_BRAND[preset.key]} />
+            <span>{preset.label}</span>
+          </button>
+        ))}
       </div>
     </div>
   );

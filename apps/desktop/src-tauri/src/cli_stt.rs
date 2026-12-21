@@ -7,7 +7,9 @@
 //!   subscription logins are accepted; OpenAI API keys are never used. The
 //!   audio is posted to `chatgpt.com/backend-api/transcribe`.
 //! - Claude: `~/.claude/.credentials.json` (macOS Keychain), opening the
-//!   Anthropic dictation WebSocket with the `user:voice` scope.
+//!   Anthropic dictation WebSocket with the same token Claude Code's `/voice` uses.
+//!   The server decides access: sessions without the `user:voice` scope are accepted
+//!   too (verified against Claude Code 2.1.353), so the scope is never checked locally.
 //!
 //! Expired sessions are never refreshed here: the user is told to renew them
 //! with the CLI, so Whispera never rewrites another app's credentials.
@@ -39,7 +41,6 @@ const CODEX_TOKEN_MARGIN_SECS: i64 = 30;
 const CLAUDE_HOST: &str = "wss://api.anthropic.com";
 const CLAUDE_LISTEN_PATH: &str = "/api/ws/speech_to_text/voice_stream";
 const CLAUDE_BETA: &str = "oauth-2025-04-20";
-const CLAUDE_VOICE_SCOPE: &str = "user:voice";
 const CLAUDE_SAMPLE_RATE: u32 = 16_000;
 /// 100 ms of 16-bit mono PCM at 16 kHz, the frame size Anthropic's dictation uses.
 const CLAUDE_FRAME_BYTES: usize = 3_200;
@@ -71,20 +72,13 @@ const CODEX_MISSING: &str =
     "No hay una sesión de Codex iniciada. Abrí una terminal, ejecutá `codex login` y volvé a intentar.";
 const CLAUDE_MISSING: &str =
     "No hay una sesión de Claude Code iniciada. Abrí una terminal, ejecutá `claude` para iniciar sesión y volvé a intentar.";
-const CLAUDE_NO_VOICE: &str =
-    "Tu sesión de Claude Code no tiene habilitado el dictado por voz. Abrí Claude Code y ejecutá `/voice call` una vez, o renová la sesión con `claude`, y volvé a intentar.";
 
 pub fn codex_problem() -> String {
     load_codex_session().err().unwrap_or_else(|| CODEX_MISSING.to_owned())
 }
 
 pub fn claude_problem() -> String {
-    match load_claude_session() {
-        Ok(session) => require_voice_scope(&session)
-            .err()
-            .unwrap_or_else(|| CLAUDE_MISSING.to_owned()),
-        Err(error) => error,
-    }
+    load_claude_session().err().unwrap_or_else(|| CLAUDE_MISSING.to_owned())
 }
 
 pub fn codex_ready() -> bool {
@@ -92,7 +86,7 @@ pub fn codex_ready() -> bool {
 }
 
 pub fn claude_ready() -> bool {
-    load_claude_session().is_ok_and(|session| require_voice_scope(&session).is_ok())
+    load_claude_session().is_ok()
 }
 
 #[derive(Debug, PartialEq)]
@@ -257,7 +251,6 @@ fn load_codex_session() -> Result<CodexSession, String> {
 struct ClaudeSession {
     access_token: String,
     organization: Option<String>,
-    scopes: Vec<String>,
 }
 
 fn parse_claude_credentials(creds: &Value) -> Result<ClaudeSession, String> {
@@ -283,17 +276,6 @@ fn parse_claude_credentials(creds: &Value) -> Result<ClaudeSession, String> {
                 .to_owned(),
         );
     }
-    let scopes = oauth
-        .get("scopes")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
     let organization = oauth
         .get("organizationUuid")
         .and_then(Value::as_str)
@@ -302,16 +284,7 @@ fn parse_claude_credentials(creds: &Value) -> Result<ClaudeSession, String> {
     Ok(ClaudeSession {
         access_token: access_token.to_owned(),
         organization,
-        scopes,
     })
-}
-
-fn require_voice_scope(session: &ClaudeSession) -> Result<(), String> {
-    if session.scopes.iter().any(|scope| scope == CLAUDE_VOICE_SCOPE) {
-        Ok(())
-    } else {
-        Err(CLAUDE_NO_VOICE.to_owned())
-    }
 }
 
 fn read_claude_credentials_value() -> Result<Value, String> {
@@ -442,8 +415,16 @@ fn decode_with_ffmpeg(bytes: &[u8], extension: &str) -> Result<Vec<u8>, String> 
         "Este proveedor necesita audio WAV para archivos que no son del micrófono. Convertí el archivo a WAV o usá otro proveedor."
             .to_owned()
     })?;
-    // Same hardened ffmpeg pattern as convert.rs: fixed demuxer, only the stdin
-    // pipe protocol, no video, first audio stream only, and no console window.
+    // MP4/MOV/M4A keep their index (`moov`) wherever the muxer left it, often at
+    // the end of camera and screen recordings. A pipe cannot seek back to it
+    // ("partial file", no audio), so those go through a private temp file.
+    let spooled = if demuxer == "mov" {
+        Some(SpooledInput::write(bytes, extension)?)
+    } else {
+        None
+    };
+    // Same hardened ffmpeg pattern as convert.rs: fixed demuxer, one input
+    // protocol, no video, first audio stream only, and no console window.
     let mut command = crate::replay::command(&binary);
     command.args([
         "-hide_banner",
@@ -452,32 +433,36 @@ fn decode_with_ffmpeg(bytes: &[u8], extension: &str) -> Result<Vec<u8>, String> 
         "-loglevel",
         "error",
         "-protocol_whitelist",
-        "pipe",
+        if spooled.is_some() { "file" } else { "pipe" },
         "-f",
         demuxer,
     ]);
     if demuxer == "mov" {
         command.args(["-enable_drefs", "0"]);
     }
+    command.arg("-i");
+    match &spooled {
+        Some(file) => command.arg(&file.0),
+        None => command.arg("pipe:0"),
+    };
     command
-        .args([
-            "-i", "pipe:0", "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le",
-            "pipe:1",
-        ])
-        .stdin(Stdio::piped())
+        .args(["-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"])
+        .stdin(if spooled.is_some() { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = command
         .spawn()
         .map_err(|_| "No se pudo iniciar la conversión de audio.".to_owned())?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "No se pudo preparar el audio para transcribir.".to_owned())?;
-    let input = bytes.to_vec();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&input);
-    });
+    let writer = match child.stdin.take() {
+        Some(mut stdin) => {
+            let input = bytes.to_vec();
+            Some(std::thread::spawn(move || {
+                let _ = stdin.write_all(&input);
+            }))
+        }
+        None if spooled.is_some() => None,
+        None => return Err("No se pudo preparar el audio para transcribir.".to_owned()),
+    };
     let stdout = child
         .stdout
         .take()
@@ -524,7 +509,10 @@ fn decode_with_ffmpeg(bytes: &[u8], extension: &str) -> Result<Vec<u8>, String> 
             }
         }
     };
-    let _ = writer.join();
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    drop(spooled);
     let read_result = reader
         .join()
         .unwrap_or_else(|_| Err("No se pudo convertir el audio para transcribir.".to_owned()));
@@ -535,6 +523,29 @@ fn decode_with_ffmpeg(bytes: &[u8], extension: &str) -> Result<Vec<u8>, String> 
             "No se pudo convertir el audio a WAV 16 kHz mono para este proveedor. Probá con un archivo WAV o con otro proveedor."
                 .to_owned(),
         ),
+    }
+}
+
+/// A temp copy of an upload for demuxers that must seek; removed on drop.
+struct SpooledInput(PathBuf);
+
+impl SpooledInput {
+    fn write(bytes: &[u8], extension: &str) -> Result<Self, String> {
+        let ext: String = extension.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
+        let path = std::env::temp_dir().join(format!(
+            "whispera-decode-{}.{}",
+            uuid::Uuid::new_v4(),
+            if ext.is_empty() { "mp4" } else { ext.as_str() }
+        ));
+        std::fs::write(&path, bytes)
+            .map_err(|_| "No se pudo preparar el audio para transcribir.".to_owned())?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for SpooledInput {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -753,7 +764,7 @@ fn keyterms_header(terms: &[String]) -> Option<String> {
 fn claude_connect_error(status: u16) -> String {
     match status {
         401 | 403 => format!(
-            "Claude rechazó la sesión de Claude Code (HTTP {status}). Renovala ejecutando `claude` en una terminal; si es la primera vez que usás voz, abrí Claude Code y ejecutá `/voice call` una vez."
+            "Claude rechazó la sesión de Claude Code (HTTP {status}). Abrí una terminal, ejecutá `claude` y, adentro, `/login` con la cuenta de tu suscripción de Claude (Pro o Max); después volvé a intentar."
         ),
         429 => "Tu cuenta de Claude alcanzó el límite de uso. Esperá unos minutos y reintentá.".to_owned(),
         500..=599 => format!(
@@ -877,7 +888,6 @@ pub(crate) fn preconnect_claude(settings: &crate::storage::Settings, rules: &[Ru
             let session = tauri::async_runtime::spawn_blocking(load_claude_session)
                 .await
                 .map_err(|error| error.to_string())??;
-            require_voice_scope(&session)?;
             let url = claude_url(&language, session.organization.as_deref())?;
             let keyterms = keyterms_header(&terms);
             let deadline = Instant::now() + Duration::from_secs(12);
@@ -1071,6 +1081,16 @@ async fn run_claude_socket(
         Err(_) => return Err("Tiempo de espera agotado al transcribir con Claude.".to_owned()),
     }
     crate::trace::mark("claude: audio enviado");
+    await_claude_final(ws, transcript, deadline).await
+}
+
+/// After `CloseStream`: reads the trailing interims and endpoints until the
+/// service goes quiet, then closes the socket and returns the joined text.
+async fn await_claude_final(
+    ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+    mut transcript: ClaudeTranscript,
+    deadline: Instant,
+) -> Result<String, String> {
     let closed_at = Instant::now();
     let mut last_data = Instant::now();
     let mut endpoint_seen_at: Option<Instant> = None;
@@ -1169,7 +1189,6 @@ pub async fn transcribe_claude(
     let session = tauri::async_runtime::spawn_blocking(load_claude_session)
         .await
         .map_err(|error| error.to_string())??;
-    require_voice_scope(&session)?;
     crate::trace::mark("claude: credenciales");
     let pcm = tauri::async_runtime::spawn_blocking(move || to_pcm16_16k(&bytes, &extension))
         .await
@@ -1185,7 +1204,6 @@ pub async fn test_claude() -> Result<SttTestResult, String> {
     let session = tauri::async_runtime::spawn_blocking(load_claude_session)
         .await
         .map_err(|error| error.to_string())??;
-    require_voice_scope(&session)?;
     let url = claude_url("es", session.organization.as_deref())?;
     let started = Instant::now();
     let deadline = started + Duration::from_secs(12);
@@ -1202,9 +1220,264 @@ pub async fn test_claude() -> Result<SttTestResult, String> {
     })
 }
 
+/// Claude dictation streamed while the user is still speaking: the socket opens
+/// when the take starts, the captured audio goes out in real time and every
+/// interim reaches `on_partial`, so the pill shows the words as they are said.
+/// At stop only the last frames and `CloseStream` remain, so the final text is
+/// ready almost at once. Any failure (credentials, a cut socket, the 20 minute
+/// cap) makes `finish` return `None` and the take goes through the ordinary
+/// upload of the durable PCM instead, so nothing is lost.
+pub struct ClaudeLive {
+    stop: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    result: Option<tokio::sync::oneshot::Receiver<Option<String>>>,
+}
+
+/// Longest take the live socket carries; longer ones go through the split upload.
+const CLAUDE_LIVE_MAX_PCM_BYTES: u64 = (MAX_SUBSCRIPTION_PCM_BYTES as u64) - 16_000 * 2 * 30;
+/// Silence sent while paused so the service does not drop an idle socket.
+const CLAUDE_LIVE_KEEPALIVE: Duration = Duration::from_secs(2);
+const CLAUDE_LIVE_POLL: Duration = Duration::from_millis(60);
+const CLAUDE_LIVE_ORPHAN: Duration = Duration::from_secs(8);
+
+impl ClaudeLive {
+    pub fn start(
+        session_dir: PathBuf,
+        language: String,
+        rules: Vec<Rule>,
+        timeout: Duration,
+        on_partial: impl Fn(String) + Send + Sync + 'static,
+        still_active: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (stop_flag, cancel_flag) = (stop.clone(), cancel.clone());
+        tauri::async_runtime::spawn(async move {
+            let text = run_claude_live(
+                session_dir,
+                language,
+                rules,
+                timeout,
+                stop_flag,
+                cancel_flag,
+                on_partial,
+                still_active,
+            )
+            .await
+            .map_err(|_| crate::trace::mark("claude en vivo: sin texto; sigue la subida normal"))
+            .ok()
+            .filter(|text| !text.trim().is_empty());
+            let _ = sender.send(text);
+        });
+        Self {
+            stop,
+            cancel,
+            result: Some(receiver),
+        }
+    }
+
+    pub fn abort(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::SeqCst);
+        self.result = None;
+    }
+
+    pub async fn finish(&mut self) -> Option<String> {
+        self.stop.store(true, Ordering::SeqCst);
+        self.result.take()?.await.ok().flatten()
+    }
+}
+
+impl Drop for ClaudeLive {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+fn live_period_bytes(rate: u32) -> usize {
+    let (mut a, mut b) = (u64::from(rate.max(1)), 16_000u64);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    ((u64::from(rate.max(1)) / a).max(1) as usize) * 2
+}
+
+fn pcm16_bytes(samples: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for sample in samples {
+        let value = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
+}
+
+/// Reads what the recorder appended to `audio.pcm` since `offset` (whole
+/// resampler periods while recording, everything once stopped) as 16 kHz PCM.
+fn read_live_pcm(path: &Path, offset: &mut u64, rate: u32, stopping: bool) -> Result<Vec<u8>, String> {
+    use std::io::{Seek, SeekFrom};
+    let len = match std::fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(_) if !stopping => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let available = (len.saturating_sub(*offset) as usize) & !1;
+    let period = live_period_bytes(rate);
+    let take = if stopping { available } else { available / period * period };
+    if take == 0 {
+        return Ok(Vec::new());
+    }
+    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    file.seek(SeekFrom::Start(*offset)).map_err(|error| error.to_string())?;
+    let mut raw = vec![0u8; take];
+    file.read_exact(&mut raw).map_err(|error| error.to_string())?;
+    *offset += take as u64;
+    Ok(pcm16_bytes(&crate::local_asr::resample_le_i16_mono_to_16k(&raw, rate)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_claude_live(
+    session_dir: PathBuf,
+    language: String,
+    rules: Vec<Rule>,
+    timeout: Duration,
+    stop: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    on_partial: impl Fn(String) + Send + Sync,
+    still_active: impl Fn() -> bool + Send + Sync,
+) -> Result<String, String> {
+    let session = tauri::async_runtime::spawn_blocking(load_claude_session)
+        .await
+        .map_err(|error| error.to_string())??;
+    let url = claude_url(&language, session.organization.as_deref())?;
+    let keyterms = keyterms_header(&claude_terms(&rules));
+    let mut ws = connect_claude(
+        &url,
+        &session.access_token,
+        keyterms.as_deref(),
+        Instant::now() + Duration::from_secs(12),
+    )
+    .await
+    .map_err(|error| crate::stt_providers::redact(&error, Some(&session.access_token)))?;
+    drop(session);
+    crate::trace::mark("claude en vivo: socket conectado");
+
+    let manifest_path = session_dir.join("session.json");
+    let pcm_path = session_dir.join("audio.pcm");
+    let wait_until = Instant::now() + Duration::from_secs(3);
+    let rate = loop {
+        if cancel.load(Ordering::SeqCst) {
+            close_in_background(ws);
+            return Err("cancelada".into());
+        }
+        if let Some(rate) = std::fs::read(&manifest_path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<crate::audio::Manifest>(&raw).ok())
+            .map(|manifest| manifest.sample_rate)
+            .filter(|rate| *rate > 0)
+        {
+            break rate;
+        }
+        if Instant::now() >= wait_until {
+            close_in_background(ws);
+            return Err("la grabación no empezó a tiempo".into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let mut transcript = ClaudeTranscript::default();
+    let mut shown = String::new();
+    let mut offset = 0u64;
+    let mut sent_audio = false;
+    let mut last_send = Instant::now();
+    let mut inactive_since: Option<Instant> = None;
+    let publish = |transcript: &ClaudeTranscript, shown: &mut String| {
+        let text = transcript.text();
+        if !text.is_empty() && text != *shown {
+            shown.clone_from(&text);
+            on_partial(text);
+        }
+    };
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            close_in_background(ws);
+            return Err("cancelada".into());
+        }
+        let stopping = stop.load(Ordering::SeqCst);
+        if !stopping {
+            if still_active() {
+                inactive_since = None;
+            } else if inactive_since.get_or_insert_with(Instant::now).elapsed() >= CLAUDE_LIVE_ORPHAN {
+                close_in_background(ws);
+                return Err("la grabación terminó sin detenerse".into());
+            }
+        }
+        let pcm = read_live_pcm(&pcm_path, &mut offset, rate, stopping)?;
+        if offset > CLAUDE_LIVE_MAX_PCM_BYTES * u64::from(rate) / 16_000 {
+            close_in_background(ws);
+            return Err(audio_too_long());
+        }
+        let frames: Vec<&[u8]> = if !pcm.is_empty() {
+            pcm.chunks(CLAUDE_FRAME_BYTES).collect()
+        } else if sent_audio && !stopping && last_send.elapsed() >= CLAUDE_LIVE_KEEPALIVE {
+            static SILENCE: [u8; CLAUDE_FRAME_BYTES] = [0; CLAUDE_FRAME_BYTES];
+            vec![&SILENCE[..]]
+        } else {
+            Vec::new()
+        };
+        for frame in frames {
+            tokio::time::timeout(Duration::from_secs(10), ws.send(Message::Binary(frame.to_vec().into())))
+                .await
+                .map_err(|_| CLAUDE_CONNECTION_CUT.to_owned())?
+                .map_err(|_| CLAUDE_CONNECTION_CUT.to_owned())?;
+            sent_audio = true;
+            last_send = Instant::now();
+        }
+        drain_incoming(&mut ws, &mut transcript)?;
+        publish(&transcript, &mut shown);
+        if stopping {
+            break;
+        }
+        tokio::time::sleep(CLAUDE_LIVE_POLL).await;
+    }
+    if !sent_audio {
+        close_in_background(ws);
+        return Err("sin audio".into());
+    }
+    ws.send(Message::Text(CLAUDE_CLOSE_STREAM.into()))
+        .await
+        .map_err(|_| CLAUDE_CONNECTION_CUT.to_owned())?;
+    crate::trace::mark("claude en vivo: audio enviado");
+    await_claude_final(&mut ws, transcript, Instant::now() + timeout.min(Duration::from_secs(30))).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_claude_reads_whole_resampler_periods_and_everything_at_stop() {
+        assert_eq!(live_period_bytes(16_000), 2);
+        assert_eq!(live_period_bytes(48_000), 6);
+        assert_eq!(live_period_bytes(44_100), 882);
+        let dir = std::env::temp_dir().join(format!("whispera-live-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("audio.pcm");
+        let missing = read_live_pcm(&path, &mut 0, 48_000, false).unwrap();
+        assert!(missing.is_empty(), "no audio yet is not an error while recording");
+        let samples: Vec<u8> = (0..4_801i16).flat_map(|s| (s % 200 * 50).to_le_bytes()).collect();
+        std::fs::write(&path, &samples).unwrap();
+        let mut offset = 0;
+        let first = read_live_pcm(&path, &mut offset, 48_000, false).unwrap();
+        assert_eq!(offset, 4_800 * 2, "only whole 3-sample periods while recording");
+        assert_eq!(first.len(), 1_600 * 2);
+        let rest = read_live_pcm(&path, &mut offset, 48_000, true).unwrap();
+        assert_eq!(offset, samples.len() as u64);
+        assert!(rest.len() <= 2);
+        assert_eq!(pcm16_bytes(&[1.5, -1.5, 0.0]), [255, 127, 1, 128, 0, 0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn fake_jwt(payload: &Value) -> String {
         let encode = |bytes: &[u8]| {
@@ -1277,7 +1550,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_credentials_check_expiry_and_voice_scope() {
+    fn claude_credentials_check_expiry_without_requiring_the_voice_scope() {
         let valid = json!({
             "claudeAiOauth": {
                 "accessToken": "token-1",
@@ -1289,18 +1562,20 @@ mod tests {
         let session = parse_claude_credentials(&valid).unwrap();
         assert_eq!(session.access_token, "token-1");
         assert_eq!(session.organization.as_deref(), Some("org-1"));
-        assert!(require_voice_scope(&session).is_ok());
 
+        // Claude Code's own login has no `user:voice` and its `/voice` dictation still
+        // works: the server accepts it, so a session without that scope is usable.
         let no_voice = parse_claude_credentials(&json!({
             "claudeAiOauth": {
                 "accessToken": "token-1",
                 "expiresAt": now_ms() + 3_600_000,
-                "scopes": ["user:inference"]
+                "scopes": ["user:inference", "user:sessions:claude_code"]
             }
         }))
         .unwrap();
-        let error = require_voice_scope(&no_voice).unwrap_err();
-        assert!(error.contains("voice call"), "{error}");
+        assert_eq!(no_voice.access_token, "token-1");
+        assert!(!claude_connect_error(403).contains("voice call"));
+        assert!(claude_connect_error(401).contains("/login"));
 
         let expired = parse_claude_credentials(&json!({
             "claudeAiOauth": {

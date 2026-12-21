@@ -7,14 +7,9 @@
 .palette-popover[data-exiting] { animation: library-palette-in 120ms var(--ease-out) reverse; }
 @keyframes library-palette-in { from { opacity: 0; transform: translateY(5px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
-:root[data-library-color] .blade,
-:root[data-library-color] .blade-container::before,
 :root[data-library-color] .settings-shelf-track,
 :root[data-library-color] .settings-shelf,
 :root[data-library-color] .settings-view { background: var(--bg-1); }
-:root[data-library-color] :is(.flare-top,.flare-bottom) { background: linear-gradient(to right,var(--bg-1) 30px,transparent 30px); }
-:root[data-library-color] :is(.flare-top,.flare-bottom).flare-right { background: linear-gradient(to left,var(--bg-1) 30px,transparent 30px); }
-:root[data-library-color] :is(.flare-top,.flare-bottom,.flare-horizontal) path { fill: var(--bg-1); }
 
 :root[data-library-color] :is(.search,.item,.preview,.setting-card,.settings-shelf-card,.settings-tab-btn,.settings-header-pill,.pill,.actions-pill,.item-toolbar,.footer-capsule,.footer-back-pill,.text-btn,.scroll-top-btn,.toast,.hotkey-keycap) { background-color: var(--bg-card); }
 :root[data-library-color] :is(.item:hover,.settings-tab-btn:hover,.pill:hover,.act:hover,.footer-back-pill:hover,.text-btn:hover) { background-color: var(--bg-card-hover); }
@@ -32,7 +27,6 @@
 :root[data-library-color] .actions .act.danger:hover { color:#f87171; }
 :root[data-library-color] .actions .act:focus-visible { outline:2px solid #ffffff; outline-offset:-2px; }
 :root[data-library-color] .footer-capsule { color:var(--text-primary); border:1px solid var(--edge-strong); }
-:root[data-library-color] .blade { border:1px solid var(--edge-strong); }
 :root[data-library-color] :is(.filter-chip.active,.filter-chip[data-on="true"]) .filter-chip__skin { color: var(--bg-1); background-color: var(--text-primary); }
 
 @media (prefers-reduced-motion: reduce) {

@@ -57,8 +57,14 @@ fn u8_to_stick(value: u8) -> &'static str {
         _ => "left",
     }
 }
+/// The panel opens only from its global shortcut (or the tray). Hover-to-open caused
+/// accidental opens at the screen edge, so a stored `hoverActivation: true` from older
+/// versions is ignored and the edge watcher stays asleep (0 CPU).
+fn hover_activation(_config: &Value) -> bool {
+    false
+}
 fn sync_cached_settings(config: &Value) {
-    HOVER_ENABLED.store(config["hoverActivation"].as_bool().unwrap_or(false), Ordering::SeqCst);
+    HOVER_ENABLED.store(hover_activation(config), Ordering::SeqCst);
     STICK_POSITION.store(stick_to_u8(config["stickPosition"].as_str()), Ordering::SeqCst);
     if let Ok(_guard) = HOVER_WAKE_LOCK.lock() {
         HOVER_WAKE.notify_all();
@@ -210,17 +216,21 @@ fn update_settings(app: &tauri::AppHandle, patch: &Value) -> Result<Value, Strin
         let parsed = crate::shortcuts::parse(key)?;
         let old = hotkey(app);
         if key != old {
-            if app.global_shortcut().is_registered(parsed) {
+            if crate::is_configured_hotkey(app, parsed)
+                || (!crate::shortcuts::is_hook_managed(parsed)
+                    && app.global_shortcut().is_registered(parsed))
+            {
                 return Err("Ese atajo ya esta en uso".into());
             }
-            crate::shortcuts::register(app, key)?;
+            crate::shortcuts::register_key(app, parsed)?;
             if let Err(e) = store.put("library_settings", &config) {
-                let _ = app.global_shortcut().unregister(parsed);
+                let _ = crate::shortcuts::unregister_key(app, parsed);
                 return Err(e);
             }
             if let Ok(old) = crate::shortcuts::parse(&old) {
-                let _ = app.global_shortcut().unregister(old);
+                let _ = crate::shortcuts::unregister_key(app, old);
             }
+            let _ = crate::sync_hotkeys(app);
             sync_cached_settings(&config);
             bump_revision();
             let _ = app.emit("library-changed", ());
@@ -323,6 +333,16 @@ fn retain_items(items: &mut Vec<Value>, config: &Value) {
         count += 1;
         count <= limit
     });
+}
+/// Moves a used item to the top and refreshes its retention, as a repeated copy does.
+fn promote(items: &mut Vec<Value>, index: usize, now: i64) {
+    if index >= items.len() {
+        return;
+    }
+    let mut item = items.remove(index);
+    item["capturedAt"] = json!(now);
+    item["hitCount"] = json!(item["hitCount"].as_u64().unwrap_or(0).saturating_add(1));
+    items.insert(0, item);
 }
 fn add(store: &Store, data: Value) -> Result<(), String> {
     add_with_sensitivity(store, data, false, None)
@@ -496,9 +516,11 @@ fn image_data(app: &tauri::AppHandle, image: tauri::image::Image<'_>) -> Result<
 }
 #[cfg(windows)]
 fn clipboard_excluded_by_app() -> bool {
-    if clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing")
-        .is_some_and(|format| clipboard_win::is_format_avail(format.get()))
-    {
+    // Both markers mean "clipboard history tools must not record this" (password
+    // managers, remote desktop clients, clipboard viewers).
+    if ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"].iter().any(|name| {
+        clipboard_win::register_format(name).is_some_and(|format| clipboard_win::is_format_avail(format.get()))
+    }) {
         return true;
     }
     // Password managers and private browsers also set `CanIncludeInClipboardHistory` = 0 (DWORD).
@@ -954,7 +976,7 @@ pub async fn library_action(
                 let i=index.unwrap(); let path=items[i]["data"]["processing"]["directory"].as_str().ok_or("Carpeta no disponible")?;
                 crate::platform::reveal_path(Path::new(path))?; return Ok(json!(true));
             },
-            "pin" | "delete" | "clear" | "settings" => {},
+            "pin" | "censor" | "delete" | "clear" | "settings" => {},
             _ => return Err("El video todavia se esta preparando. Los originales estan conservados.".into()),
         }
     }
@@ -993,6 +1015,13 @@ pub async fn library_action(
         if path_only {crate::video_transcript::copy_paths(&app,&p)?;}else{crate::video_transcript::copy_files(&app,&p)?;}}
         if data["kind"]=="text"||data["kind"]=="image"{suppress_clipboard(&app);}
         if action=="paste"{
+          // A paste is a new use: the item goes to the top, like copying it again.
+          let i=index.ok_or("Elemento inexistente")?;
+          promote(&mut items,i,chrono::Utc::now().timestamp_millis());
+          match save(&store,items) {
+            Ok(saved)=>{allow_video_sources(&app,&saved);let _=app.emit("library-changed",());},
+            Err(error)=>{let _=store.event(&format!("Portapapeles: no se pudo subir el elemento pegado: {error}"));},
+          }
           let target=*state.target.lock().map_err(|_|"Destino ocupado")?;
           drop(_guard);
           hide(&app)?;
@@ -1106,6 +1135,60 @@ pub async fn library_pick(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panel_never_opens_by_hover_even_with_old_preferences() {
+        assert!(!hover_activation(&json!({"hoverActivation": true})));
+        assert!(!hover_activation(&json!({})));
+        sync_cached_settings(&json!({"hoverActivation": true, "stickPosition": "right"}));
+        assert!(!HOVER_ENABLED.load(Ordering::SeqCst));
+    }
+    #[test]
+    fn repeated_shortcut_nudges_then_reloads_a_stuck_open() {
+        assert_eq!(open_retry(Some(Duration::from_millis(100))), OpenRetry::Wait);
+        assert_eq!(open_retry(Some(Duration::from_millis(900))), OpenRetry::Nudge);
+        assert_eq!(open_retry(Some(Duration::from_secs(5))), OpenRetry::Reload);
+        assert_eq!(open_retry(None), OpenRetry::Nudge);
+        // A warm panel is nudged before its reload; a panel being created is never reloaded.
+        let warm = open_watch_steps(false);
+        assert!(!warm[0].1 && warm.last().unwrap().1);
+        assert!(warm.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(open_watch_steps(true).iter().all(|(_, reload)| !reload));
+    }
+    #[test]
+    fn pasting_moves_the_item_to_the_top_and_refreshes_it() {
+        let mut items = vec![
+            json!({"id":"a","capturedAt":30,"hitCount":1}),
+            json!({"id":"b","capturedAt":20,"hitCount":2}),
+            json!({"id":"c","capturedAt":10}),
+        ];
+        promote(&mut items, 2, 99);
+        let ids: Vec<_> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["c", "a", "b"]);
+        assert_eq!(items[0]["capturedAt"], 99);
+        assert_eq!(items[0]["hitCount"], 1);
+        promote(&mut items, 0, 100);
+        assert_eq!(items[0]["id"], "c");
+        assert_eq!(items[0]["hitCount"], 2);
+        promote(&mut items, 7, 101);
+        assert_eq!(items.len(), 3);
+    }
+    #[test]
+    fn auto_delete_and_history_limit_keep_pinned_and_processing_items() {
+        let now = chrono::Utc::now().timestamp_millis();
+        let old = now - 49 * 3_600_000;
+        let mut items = vec![
+            json!({"id":"new","capturedAt":now}),
+            json!({"id":"old","capturedAt":old}),
+            json!({"id":"pinned-old","capturedAt":old,"pinned":true}),
+            json!({"id":"video","capturedAt":old,"data":{"processing":{}}}),
+        ];
+        retain_items(&mut items, &json!({"autoDeleteHours":48}));
+        let ids: Vec<_> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["new", "pinned-old", "video"]);
+        let mut kept = vec![json!({"id":"old","capturedAt":old})];
+        retain_items(&mut kept, &json!({"autoDeleteHours":0}));
+        assert_eq!(kept.len(), 1, "0 hours keeps everything");
+    }
     #[test]
     fn snapshot_reuses_reads_preserves_retention_and_revision() {
         let store = Store::open(Path::new(":memory:")).unwrap();
@@ -1514,6 +1597,55 @@ fn build(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     crate::memory_guard::watch_renderer(&w);
     Ok(w)
 }
+/// What a repeated shortcut does while the previous open has not presented yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenRetry { Wait, Nudge, Reload }
+/// Below `OPEN_NUDGE_AFTER` the open is normal; past `OPEN_STUCK_AFTER` it is stuck.
+const OPEN_NUDGE_AFTER: Duration = Duration::from_millis(600);
+const OPEN_STUCK_AFTER: Duration = Duration::from_secs(4);
+fn open_retry(waited: Option<Duration>) -> OpenRetry {
+    match waited {
+        None => OpenRetry::Nudge,
+        Some(waited) if waited < OPEN_NUDGE_AFTER => OpenRetry::Wait,
+        Some(waited) if waited < OPEN_STUCK_AFTER => OpenRetry::Nudge,
+        Some(_) => OpenRetry::Reload,
+    }
+}
+/// Steps the open watchdog takes while a panel has not presented: `(after, reload)`.
+/// The open event is repeated first (cheap, idempotent per generation: a lost event or a
+/// throttled first frame no longer costs a full reload); a warm panel reloads at 2 s as
+/// before. A panel still being created only gets the event again: reloading a page that is
+/// slow to load (paging under low RAM) would start it over.
+fn open_watch_steps(cold: bool) -> &'static [(Duration, bool)] {
+    const WARM: [(Duration, bool); 2] = [(Duration::from_millis(700), false), (Duration::from_secs(2), true)];
+    const COLD: [(Duration, bool); 2] = [(Duration::from_millis(1500), false), (Duration::from_secs(4), false)];
+    if cold { &COLD } else { &WARM }
+}
+fn watch_open(app: &tauri::AppHandle, generation: u64, cold: bool) {
+    let watch = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("whispera-library-open".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            for &(after, reload) in open_watch_steps(cold) {
+                std::thread::sleep(after.saturating_sub(started.elapsed()));
+                let shelf = watch.state::<Library>();
+                if shelf.open_gen.load(Ordering::SeqCst) != generation
+                    || shelf.presented_gen.load(Ordering::SeqCst) == generation
+                {
+                    return;
+                }
+                let Some(w) = watch.get_webview_window("library") else { return; };
+                if reload {
+                    let _ = watch.state::<Store>().event("Portapapeles sin respuesta: recargando el panel");
+                    if let Ok(url) = w.url() { let _ = w.navigate(url); }
+                } else {
+                    wake_webview(&w, generation, true);
+                }
+            }
+        });
+}
 fn toggle(app: tauri::AppHandle) -> Result<(), String> {
     let _guard = BUILD.lock().map_err(|_| "Biblioteca ocupada")?;
     if let Some(w) = crate::lifecycle::usable(&app, "library") {
@@ -1523,7 +1655,21 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
             drop(_guard);
             return hide(&app);
         }
-        if current != 0 && shelf.explicit_open.load(Ordering::SeqCst) { return Ok(()); }
+        if current != 0 && shelf.explicit_open.load(Ordering::SeqCst) {
+            // The shortcut again while an open is still on its way: never ignore it. A
+            // panel that did not present yet is nudged (and reloaded once it is clearly stuck).
+            let waited = shelf.opening.lock().ok().and_then(|o| *o).map(|at| at.elapsed());
+            match open_retry(waited) {
+                OpenRetry::Wait => {}
+                OpenRetry::Nudge => wake_webview(&w, current, true),
+                OpenRetry::Reload => {
+                    let _ = app.state::<Store>().event("Portapapeles trabado al abrir: recargando el panel");
+                    if let Ok(url) = w.url() { let _ = w.navigate(url); }
+                    if let Ok(mut opening) = shelf.opening.lock() { *opening = Some(std::time::Instant::now()); }
+                }
+            }
+            return Ok(());
+        }
         *app.state::<Library>().opening.lock().map_err(|_|"Biblioteca ocupada")? = Some(std::time::Instant::now());
         *app.state::<Library>()
             .target
@@ -1533,17 +1679,7 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
         COLD_OPEN.store(false, Ordering::SeqCst);
         fit_to_monitor(&w);
         wake_webview(&w, gen, true);
-        let watch = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let Some(w) = watch.get_webview_window("library") else { return; };
-            if watch.state::<Library>().open_gen.load(Ordering::SeqCst) == gen
-                && watch.state::<Library>().presented_gen.load(Ordering::SeqCst) != gen
-            {
-                let _ = watch.state::<Store>().event("Portapapeles sin respuesta: recargando el panel");
-                if let Ok(url) = w.url() { let _ = w.navigate(url); }
-            }
-        });
+        watch_open(&app, gen, false);
         return Ok(()); // The frontend commits its hit region before showing.
     }
     *app.state::<Library>().opening.lock().map_err(|_|"Biblioteca ocupada")? = Some(std::time::Instant::now());
@@ -1555,7 +1691,10 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
     let generation = app.state::<Library>().begin_open(true);
     COLD_OPEN.store(true, Ordering::SeqCst);
     match build(&app) {
-        Ok(window) => wake_webview(&window, generation, true),
+        Ok(window) => {
+            wake_webview(&window, generation, true);
+            watch_open(&app, generation, true);
+        }
         Err(error) => {
             app.state::<Library>().clear_open();
             return Err(error);

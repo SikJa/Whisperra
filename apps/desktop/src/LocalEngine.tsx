@@ -69,6 +69,7 @@ export function LocalEngine({
   const [importing, setImporting] = useState(false);
   const [scanningHf, setScanningHf] = useState(false);
   const [hfResults, setHfResults] = useState<HfFoundModel[] | null>(null);
+  const preview06=!native&&location.pathname.endsWith("/ajustes.html");
   const engine = settings.transcriptionEngine ?? "groq";
   const isLocal = engine === "local";
   const selected = settings.localModel ?? "parakeet-v3";
@@ -225,9 +226,7 @@ export function LocalEngine({
     return () => window.removeEventListener("resize", onResize);
   }, [engine]);
 
-  return (
-    <div className="local-engine">
-      <div className="t-tabs" ref={barRef} role="tablist" aria-label="Motor de transcripción">
+  const engineTabs = <div className="t-tabs" ref={barRef} role="tablist" aria-label="Motor de transcripción">
         <span className="t-tabs-pill" ref={pillRef} aria-hidden="true" />
         <button
           ref={groqRef}
@@ -238,7 +237,7 @@ export function LocalEngine({
           onClick={() => patch({ transcriptionEngine: "groq" })}
         >
           {(!activeProviderName || activeProviderName === "Groq") ? <GroqMark size={14} /> : <Cloud size={14} />}
-          <span>Nube y API</span>
+          <span>{preview06?"Nube":"Nube y API"}</span>
         </button>
         <button
           ref={localRef}
@@ -248,25 +247,15 @@ export function LocalEngine({
           aria-selected={isLocal}
           onClick={() => patch({ transcriptionEngine: "local" })}
         >
-          <span>Local en tu PC</span>
+          <span>{preview06?"Local":"Local en tu PC"}</span>
         </button>
-      </div>
-
+      </div>;
+  if(preview06)return <div className="local-engine">{engineTabs}</div>;
+  return (
+    <div className="local-engine">
+      {engineTabs}
       <div className="engine-summary-line">
-        {!isLocal ? (
-          <>
-            <span className="local-hint">
-              {activeProviderName && activeProviderName !== "Groq"
-                ? `Transcribe con ${activeProviderName} mediante su endpoint configurado.`
-                : "Transcribe en la nube o contra tu propio servidor HTTP compatible."}
-            </span>
-            {keyConfigured !== undefined && (
-              <span className="swift-status" data-tone={keyConfigured ? "ok" : "warn"}>
-                <i />{keyConfigured ? "Listo" : "Sin clave"}
-              </span>
-            )}
-          </>
-        ) : (
+        {!isLocal ? null : (
           <>
             <span className="local-hint">
               {status?.loaded && status.loaded === selected
@@ -277,7 +266,7 @@ export function LocalEngine({
               <span className="swift-status"><LoaderCircle size={12} className="update-spinner" />Cargando…</span>
             ) : (
               <span className="swift-status" data-tone={ready ? "ok" : "warn"}>
-                <i />{status?.loaded === selected ? "En memoria" : ready ? "Instalado" : "Sin modelo"}
+                {status?.loaded === selected ? "En memoria" : ready ? "Instalado" : "Sin modelo"}
               </span>
             )}
           </>
@@ -288,34 +277,47 @@ export function LocalEngine({
         <>
           {gpuFailures.length > 0 && (
             <div className="gpu-health-bar" role="status">
+              <AlertTriangle size={16} className="gpu-health-icon" />
               <span className="gpu-health-copy">
-                <AlertTriangle size={15} />
-                <span>
-                  <strong>GPU omitida por fallo previo ({gpuFailures[gpuFailures.length - 1].device})</strong>
-                  <small>{gpuFailures[gpuFailures.length - 1].reason || "Whispera cambió a CPU automáticamente para evitar cierres."}</small>
-                </span>
+                <strong>GPU omitida por fallo previo ({gpuFailures[gpuFailures.length - 1].device})</strong>
+                <small>{gpuFailures[gpuFailures.length - 1].reason || "Whispera cambió a CPU automáticamente para evitar cierres."}</small>
               </span>
               <button type="button" className="local-model-action" data-variant="subtle" disabled={resettingGpu} onClick={() => void resetGpuHealth()}>
-                <RotateCcw size={13} />Restablecer GPU
+                <RotateCcw size={14} /><span>Restablecer GPU</span>
               </button>
             </div>
           )}
           {status?.error && <p className="local-model-error">{status.error}</p>}
-          <div className="swift-group">
+
+          <div className="eng-head">
+            <h3>Modelos</h3>
+            <div className="eng-head-actions">
+              <button type="button" className="local-model-action" data-variant="subtle" disabled={busy || importing || !native} onClick={() => void importGguf()}>
+                {importing ? <LoaderCircle size={14} className="update-spinner" /> : <Plus size={14} />}
+                <span>Importar .gguf</span>
+              </button>
+              <button type="button" className="local-model-action" data-variant="subtle" disabled={scanningHf || !native} onClick={() => void scanHf()}>
+                {scanningHf ? <LoaderCircle size={14} className="update-spinner" /> : <Search size={14} />}
+                <span>Buscar en caché Hugging Face</span>
+              </button>
+            </div>
+          </div>
+          <div className="swift-group local-model-list">
             {(status?.models ?? []).map(model => {
               const current = status?.install.model === model.id ? status.install : undefined;
               const downloading = current && (current.phase === "downloading" || current.phase === "verifying");
               const percent = current && current.total ? Math.floor(current.downloaded / current.total * 100) : 0;
+              const chosen = model.installed && selected === model.id;
               return (
-                <div className="local-model" key={model.id} data-selected={model.installed && selected === model.id}>
+                <div className="local-model" key={model.id} data-selected={chosen} data-installed={model.installed} data-downloading={Boolean(downloading)}>
                   <button
                     className="local-model-pick"
                     disabled={!model.installed}
                     aria-pressed={selected === model.id}
                     onClick={() => patch({ localModel: model.id })}
                   >
-                    <span className="local-model-radio">{model.installed && selected === model.id && <Check size={12} />}</span>
-                    <span>
+                    <span className="local-model-radio" aria-hidden="true">{chosen && <Check size={11} strokeWidth={3} />}</span>
+                    <span className="local-model-copy">
                       <strong className="local-model-title">
                         <span>{model.name}</span>
                         {model.supportsVocabulary && <span className="local-model-tag">Vocabulario</span>}
@@ -326,18 +328,18 @@ export function LocalEngine({
                       <small>{model.description}</small>
                     </span>
                   </button>
-                  <span className="local-model-size">{size(model.bytes)}</span>
+                  <span className="local-model-size">{downloading ? (current.phase === "verifying" ? "Verificando" : `${percent} %`) : size(model.bytes)}</span>
                   {downloading ? (
-                    <button className="local-model-action" onClick={() => void invoke("local_model_cancel")} aria-label={`Cancelar descarga de ${model.name}`}>
-                      <X size={14} />{current.phase === "verifying" ? "Verificando" : `${percent}%`}
+                    <button className="local-model-action" data-variant="subtle" onClick={() => void invoke("local_model_cancel")} aria-label={`Cancelar descarga de ${model.name}`}>
+                      <X size={14} /><span>Cancelar</span>
                     </button>
                   ) : model.installed ? (
-                    <button className="local-model-action" data-variant="ghost" disabled={busy} onClick={() => remove(model.id)} aria-label={`Borrar ${model.name}`}>
+                    <button className="local-model-action" data-variant="icon" disabled={busy} onClick={() => remove(model.id)} aria-label={`Borrar ${model.name}`} title="Borrar modelo">
                       <Trash2 size={15} />
                     </button>
                   ) : (
                     <button className="local-model-action" disabled={busy || !native} onClick={() => install(model.id)}>
-                      <Download size={14} />Instalar
+                      <Download size={14} /><span>Instalar</span>
                     </button>
                   )}
                   {downloading && <progress max={100} value={current.phase === "verifying" ? 100 : percent} aria-label={`Descarga de ${model.name}`} />}
@@ -345,36 +347,26 @@ export function LocalEngine({
                 </div>
               );
             })}
-          </div>
-
-          <div className="local-tools-bar">
-            <button type="button" className="local-model-action" disabled={busy || importing || !native} onClick={() => void importGguf()}>
-              {importing ? <LoaderCircle size={14} className="update-spinner" /> : <Plus size={14} />}
-              Importar .gguf
-            </button>
-            <button type="button" className="local-model-action" data-variant="subtle" disabled={scanningHf || !native} onClick={() => void scanHf()}>
-              {scanningHf ? <LoaderCircle size={14} className="update-spinner" /> : <Search size={14} />}
-              Buscar en caché Hugging Face
-            </button>
+            {!status?.models.length && <p className="local-model-empty">{native ? "Cargando modelos…" : "Los modelos aparecen en la aplicación de escritorio."}</p>}
           </div>
 
           {hfResults !== null && (
             <div className="local-hf-panel">
-              <div className="local-hf-head">
-                <strong>Modelos encontrados en Hugging Face ({hfResults.length})</strong>
-                <button type="button" className="local-model-action" data-variant="ghost" onClick={() => setHfResults(null)} aria-label="Cerrar resultados de Hugging Face">
-                  <X size={14} />
+              <div className="eng-head">
+                <h3>Encontrados en Hugging Face ({hfResults.length})</h3>
+                <button type="button" className="local-model-action" data-variant="icon" onClick={() => setHfResults(null)} aria-label="Cerrar resultados de Hugging Face">
+                  <X size={15} />
                 </button>
               </div>
               {hfResults.length === 0 ? (
-                <p className="local-hint">No se encontraron modelos ASR GGUF compatibles en tu caché local de Hugging Face.</p>
+                <p className="local-hint local-hf-empty">No se encontraron modelos ASR GGUF compatibles en tu caché local de Hugging Face.</p>
               ) : (
-                <div className="local-models">
+                <div className="swift-group local-model-list">
                   {hfResults.map(item => (
-                    <div className="local-model" key={item.path}>
+                    <div className="local-model" key={item.path} data-installed="true">
                       <div className="local-model-pick">
-                        <span>
-                          <strong>{item.name}</strong>
+                        <span className="local-model-copy">
+                          <strong className="local-model-title"><span>{item.name}</span></strong>
                           <small>{item.repository}@{item.revision} · {item.architecture}</small>
                         </span>
                       </div>
@@ -382,10 +374,11 @@ export function LocalEngine({
                       <button
                         type="button"
                         className="local-model-action"
+                        data-variant={item.alreadyImported ? "subtle" : undefined}
                         disabled={importing || item.alreadyImported}
                         onClick={() => void linkHf(item)}
                       >
-                        {item.alreadyImported ? "Agregado" : "Usar"}
+                        {item.alreadyImported ? <><Check size={14} /><span>Agregado</span></> : <span>Usar</span>}
                       </button>
                     </div>
                   ))}
@@ -395,24 +388,22 @@ export function LocalEngine({
           )}
 
           <div className="local-dir-row">
+            <HardDrive size={16} className="local-dir-icon" />
             <span className="local-dir-copy">
-              <HardDrive size={14} />
-              <span>
-                <strong>Carpeta de modelos</strong>
-                <small title={status?.modelsDir || settings.modelsDir || ""}>
-                  {settings.modelsDir || status?.modelsDir || "Perfil predeterminado"}
-                </small>
-              </span>
+              <strong>Carpeta de modelos</strong>
+              <small title={status?.modelsDir || settings.modelsDir || ""}>
+                {settings.modelsDir || status?.modelsDir || "Perfil predeterminado"}
+              </small>
             </span>
             <div className="local-dir-actions">
-              <button type="button" className="local-model-action" data-variant="subtle" disabled={!native || busy || importing} onClick={() => void pickModelsDir()}>
-                <FolderOpen size={14} />Cambiar
-              </button>
               {settings.modelsDir && (
-                <button type="button" className="local-model-action" data-variant="ghost" disabled={busy || importing} onClick={() => patch({ modelsDir: "" })} aria-label="Volver a la carpeta predeterminada">
-                  <RotateCcw size={14} />
+                <button type="button" className="local-model-action" data-variant="icon" disabled={busy || importing} onClick={() => patch({ modelsDir: "" })} aria-label="Volver a la carpeta predeterminada" title="Volver a la carpeta predeterminada">
+                  <RotateCcw size={15} />
                 </button>
               )}
+              <button type="button" className="local-model-action" data-variant="subtle" disabled={!native || busy || importing} onClick={() => void pickModelsDir()}>
+                <FolderOpen size={14} /><span>Cambiar</span>
+              </button>
             </div>
           </div>
         </>

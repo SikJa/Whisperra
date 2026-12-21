@@ -415,8 +415,8 @@ static DETECTOR_LAST_USED: Mutex<Option<Instant>> = Mutex::new(None);
 static LOAD_ERROR: Mutex<String> = Mutex::new(String::new());
 static WARMED_MODELS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static CUSTOM_MODELS_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
-const IDLE_UNLOAD: Duration = Duration::from_secs(600);
-const DETECTOR_IDLE_UNLOAD: Duration = Duration::from_secs(120);
+const IDLE_UNLOAD: Duration = Duration::from_secs(120);
+const DETECTOR_IDLE_UNLOAD: Duration = Duration::from_secs(90);
 /// Light mode or low RAM: the model and Silero VAD leave RAM after 45 s without use.
 const LEAN_IDLE_UNLOAD: Duration = Duration::from_secs(45);
 /// After a transcription in Light mode or critical RAM the model is dropped once this
@@ -451,7 +451,7 @@ fn lean_now() -> bool {
     LOW_MEMORY_MODE.load(Ordering::SeqCst) || crate::memory_guard::is_low_memory()
 }
 
-/// How long the loaded model may stay idle: 10 min normally, 45 s in Light mode or low RAM.
+/// How long the loaded model may stay idle: 2 min normally, 45 s in Light mode or low RAM.
 fn idle_unload_after(lean: bool) -> Duration {
     if lean { LEAN_IDLE_UNLOAD } else { IDLE_UNLOAD }
 }
@@ -538,6 +538,9 @@ fn release_model_if_idle() -> bool {
     }
     *current = None;
     publish_loaded(&current);
+    if let Ok(mut last) = LAST_USED.lock() {
+        *last = None;
+    }
     true
 }
 
@@ -546,6 +549,11 @@ fn release_model_if_idle() -> bool {
 pub fn release_if_idle() -> bool {
     let model = release_model_if_idle();
     let detector = DETECTOR.try_lock().is_ok_and(|mut detector| detector.take().is_some());
+    if detector {
+        if let Ok(mut last) = DETECTOR_LAST_USED.lock() {
+            *last = None;
+        }
+    }
     model || detector
 }
 
@@ -572,8 +580,8 @@ fn touch_detector_used() {
     }
 }
 
-/// Releases the loaded model after 10 minutes without local dictations and
-/// the Silero VAD session after 2 minutes without speech checks; both after 45 s
+/// Releases the loaded model after 2 minutes without local dictations and
+/// the Silero VAD session after 90 s without speech checks; both after 45 s
 /// in Light mode or when Windows is short of RAM.
 /// The next shortcut press reloads them off the critical path or lazily.
 fn ensure_idle_reaper() {
@@ -597,6 +605,9 @@ fn ensure_idle_reaper() {
                             *current = None;
                             publish_loaded(&current);
                         }
+                        if let Ok(mut last) = LAST_USED.lock() {
+                            *last = None;
+                        }
                     }
                 }
                 let detector_stale = DETECTOR_LAST_USED
@@ -608,6 +619,9 @@ fn ensure_idle_reaper() {
                     if let Ok(mut detector) = DETECTOR.try_lock() {
                         if detector.is_some() {
                             *detector = None;
+                        }
+                        if let Ok(mut last) = DETECTOR_LAST_USED.lock() {
+                            *last = None;
                         }
                     }
                 }
@@ -2651,9 +2665,9 @@ mod tests {
 
     #[test]
     fn light_mode_unloads_sooner_and_right_after_use() {
-        assert_eq!(idle_unload_after(false), Duration::from_secs(600));
+        assert_eq!(idle_unload_after(false), Duration::from_secs(120));
         assert_eq!(idle_unload_after(true), Duration::from_secs(45));
-        assert_eq!(detector_idle_unload_after(false), Duration::from_secs(120));
+        assert_eq!(detector_idle_unload_after(false), Duration::from_secs(90));
         assert_eq!(detector_idle_unload_after(true), Duration::from_secs(45));
         assert!(unload_after_use(true, Some(12_000)));
         assert!(unload_after_use(false, Some(1_535)), "critical free RAM");

@@ -109,7 +109,7 @@ export default function FileConvert() {
     <section ref={area} className="file-tool-region" aria-label="Conversión de audio o video">
       <div className="file-tool-view t-panel-slide" data-open="true" key={conversion.phase}>
         {conversion.phase === 'idle' && <>
-          <FileDropPrompt preview={preview} browsing={browsing} onBrowse={() => void browse()}/>
+          <FileDropPrompt convert preview={preview} browsing={browsing} onBrowse={() => void browse()}/>
           <FileFormats/>
         </>}
         {conversion.phase === 'ready' && <div className="file-work-state">

@@ -1,4 +1,5 @@
-//! Separate ink and tool windows: annotations enter the recording; controls do not.
+//! Unified capture overlay (frame + ink in `screen-select-<monitor>`) and separate
+//! protected tools window (`screen-tools`): annotations enter the video; controls do not.
 use crate::screen::{self, Rect, Region};
 use crate::capture_session as session;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,10 @@ pub struct Context {
     pub monitor_width: f64,
     pub monitor_height: f64,
     pub source_label: String,
+    /// True when the full-monitor selector window renders both EditableCaptureFrame and
+    /// embedded ScreenInk; false on Windows native image mode where the selector window
+    /// sits directly at `region` over the native frozen backdrop.
+    pub embedded_ink: bool,
 }
 #[derive(Default)]
 pub struct Editor {
@@ -40,6 +45,10 @@ pub struct Editor {
     // While a tools panel (color, shapes…) is open the window is wider than the rail.
     panel_open: AtomicBool,
     compact: AtomicBool,
+    has_marks: AtomicBool,
+    can_undo: AtomicBool,
+    can_redo: AtomicBool,
+    tool: Mutex<String>,
     docks: Mutex<crate::capture_docks::Docks>,
     context: Mutex<Option<Context>>,
     region: Mutex<Option<Region>>,
@@ -54,6 +63,10 @@ impl Editor {
         self.dragging.store(false,Ordering::SeqCst);
         self.panel_open.store(false,Ordering::SeqCst);
         self.compact.store(false,Ordering::SeqCst);
+        self.has_marks.store(false,Ordering::SeqCst);
+        self.can_undo.store(false,Ordering::SeqCst);
+        self.can_redo.store(false,Ordering::SeqCst);
+        if let Ok(mut tool)=self.tool.lock(){*tool="pointer".into();}
         if let Ok(mut value)=self.docks.lock(){*value=Default::default();}
         if let Ok(mut value)=self.context.lock(){*value=None;}
         if let Ok(mut bytes)=self.image.lock(){*bytes=Vec::new();}
@@ -62,6 +75,13 @@ impl Editor {
         if let Ok(mut monitor)=self.monitor.lock(){*monitor=None;}
         if let Ok(mut feedback)=self.feedback.lock(){*feedback=serde_json::json!({});}
         if let Ok(mut opening)=self.opening.lock(){*opening=None;}
+    }
+    fn current_tool(&self) -> String {
+        self.tool
+            .lock()
+            .ok()
+            .map(|t| if t.is_empty() { "pointer".into() } else { t.clone() })
+            .unwrap_or_else(|| "pointer".into())
     }
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -79,30 +99,158 @@ fn context(app: &tauri::AppHandle, id: &str) -> Result<Context, String> {
         .cloned()
         .ok_or_else(|| "La captura ya termino".into())
 }
-pub fn hide_session(app: &tauri::AppHandle, secondary:bool) {
-    let scope=if secondary {"image-session"}else{"screen"};
-    let editor=session::editor(app,scope);
-    editor.clear();
-    for base in ["screen-ink","screen-tools"] {
-        if let Some(w)=app.get_webview_window(&session::label(scope,base)) {
-            let _=w.set_ignore_cursor_events(true);
-            let _=crate::floating_window::set_pixel_rects(&w, None, 0);
-            let _=w.hide();let _=session::emit_window(&w,"screen-editor-reset",Option::<Context>::None);
+pub(crate) fn active_overlay_window(app: &tauri::AppHandle, secondary: bool) -> Option<tauri::WebviewWindow> {
+    let scope = if secondary { "image-session" } else { "screen" };
+    let ctx = context_for(app, scope)?;
+    app.get_webview_window(&ctx.source_label)
+}
+
+#[cfg(windows)]
+fn set_tools_owner(tools: &tauri::WebviewWindow, owner: Option<&tauri::WebviewWindow>) {
+    let owner_raw = owner.and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize).unwrap_or(0);
+    let clone = tools.clone();
+    let _ = tools.run_on_main_thread(move || {
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT},
+        };
+        if let Ok(raw) = clone.hwnd() {
+            unsafe {
+                let _ = SetWindowLongPtrW(HWND(raw.0), GWLP_HWNDPARENT, owner_raw);
+            }
+        }
+    });
+}
+#[cfg(not(windows))]
+fn set_tools_owner(_tools: &tauri::WebviewWindow, _owner: Option<&tauri::WebviewWindow>) {}
+
+pub(crate) fn detach_tools_owner(app: &tauri::AppHandle, secondary: bool) {
+    let scope = if secondary { "image-session" } else { "screen" };
+    if let Some(tools) = app.get_webview_window(&session::label(scope, "screen-tools")) {
+        set_tools_owner(&tools, None);
+    }
+}
+
+pub(crate) fn detach_tools_owner_for(app: &tauri::AppHandle, label: &str) {
+    if let Some(tools_label) = owned_tools(label) {
+        if let Some(tools) = app.get_webview_window(&tools_label) {
+            set_tools_owner(&tools, None);
         }
     }
 }
-/// Destroys the hidden capture editor (`screen-ink` + `screen-tools`) once captures have
+
+fn sync_global_undo(app: &tauri::AppHandle) {
+    let mut can_undo = false;
+    let mut can_redo = false;
+    for scope in ["image-session", "screen"] {
+        let editor = session::editor(app, scope);
+        if editor.configured.load(Ordering::SeqCst)
+            && editor.context.lock().ok().is_some_and(|c| c.is_some())
+        {
+            can_undo |= editor.can_undo.load(Ordering::SeqCst);
+            can_redo |= editor.can_redo.load(Ordering::SeqCst);
+        }
+    }
+    crate::windows_capture_keys::sync_editor_undo(app, can_undo, can_redo);
+}
+
+/// Dispatches a global Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y intercepted by the low-level
+/// keyboard hook to whichever live capture session currently owns annotation history.
+pub fn dispatch_global_undo(app: &tauri::AppHandle, redo: bool) {
+    for scope in ["image-session", "screen"] {
+        let editor = session::editor(app, scope);
+        if !editor.configured.load(Ordering::SeqCst) {
+            continue;
+        }
+        let ready = if redo {
+            editor.can_redo.load(Ordering::SeqCst)
+        } else {
+            editor.can_undo.load(Ordering::SeqCst)
+        };
+        if !ready {
+            continue;
+        }
+        if let Some(ctx) = editor.context.lock().ok().and_then(|c| c.clone()) {
+            let _ = screen_editor_action(
+                app.clone(),
+                ctx.id,
+                Action {
+                    action: if redo { "redo" } else { "undo" }.into(),
+                    value: None,
+                },
+            );
+            return;
+        }
+    }
+}
+
+pub(crate) fn sync_overlay_input(app: &tauri::AppHandle, ctx: &Context) -> Result<(), String> {
+    let Some(overlay) = app.get_webview_window(&ctx.source_label) else {
+        return Ok(());
+    };
+    let editor = session::editor(app, &ctx.id);
+    if ctx.kind == "video" && ctx.embedded_ink {
+        if editor.dragging.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let tool = editor.current_tool();
+        let has_marks = editor.has_marks.load(Ordering::SeqCst);
+        if tool != "pointer" || has_marks {
+            screen::unprotect(&overlay)?;
+        } else {
+            screen::protect(&overlay)?;
+        }
+        let mode = if tool != "pointer" {
+            screen::VideoOverlayInput::Solid(ctx.rect)
+        } else if has_marks {
+            screen::VideoOverlayInput::Passthrough
+        } else {
+            screen::VideoOverlayInput::Ring(ctx.rect, (ctx.monitor_width, ctx.monitor_height))
+        };
+        screen::configure_video_overlay_input(&overlay, mode)?;
+    } else {
+        screen::protect(&overlay)?;
+        screen::set_frame_region(&overlay, None)?;
+        overlay
+            .set_ignore_cursor_events(false)
+            .map_err(|e| e.to_string())?;
+        overlay.set_focusable(true).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn hide_session(app: &tauri::AppHandle, secondary:bool) {
+    let scope=if secondary {"image-session"}else{"screen"};
+    let editor=session::editor(app,scope);
+    let overlay_label = editor.context.lock().ok().and_then(|c| c.as_ref().map(|v| v.source_label.clone()));
+    detach_tools_owner(app, secondary);
+    editor.clear();
+    sync_global_undo(app);
+    if let Some(w)=app.get_webview_window(&session::label(scope,"screen-tools")) {
+        let _=w.set_ignore_cursor_events(true);
+        let _=crate::floating_window::set_pixel_rects(&w, None, 0);
+        let _=w.hide();
+        let _=session::emit_window(&w,"screen-editor-reset",Option::<Context>::None);
+    }
+    if let Some(label) = overlay_label {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = screen::protect(&w);
+            let _ = screen::set_frame_region(&w, None);
+            let _ = w.set_ignore_cursor_events(true);
+            let _ = w.hide();
+            let _ = session::emit_window(&w, "screen-editor-reset", Option::<Context>::None);
+        }
+    }
+}
+/// Destroys the hidden capture tools window (`screen-tools`) once captures have
 /// been idle for `lifecycle::editor_release_after` (45 s in Light mode or low RAM, 120 s
-/// otherwise). `warm` rebuilds both while the next selection is on screen, so the cold
-/// start overlaps the user choosing an area. Tools is owned by ink and goes first: Win32
-/// would otherwise destroy it underneath Tauri together with its owner.
+/// otherwise). `warm` rebuilds it while the next selection is on screen.
 pub fn destroy_session(app: &tauri::AppHandle, secondary: bool) {
     let scope = if secondary { "image-session" } else { "screen" };
-    for base in ["screen-tools", "screen-ink"] {
-        if let Some(w) = app.get_webview_window(&session::label(scope, base)) {
-            if !w.is_visible().unwrap_or(true) {
-                crate::lifecycle::retire(&w);
-            }
+    detach_tools_owner(app, secondary);
+    if let Some(w) = app.get_webview_window(&session::label(scope, "screen-tools")) {
+        if !w.is_visible().unwrap_or(true) {
+            crate::lifecycle::retire(&w);
         }
     }
 }
@@ -110,17 +258,22 @@ pub fn destroy_session(app: &tauri::AppHandle, secondary: bool) {
 /// so a capture shortly after the previous one still opens instantly.
 pub fn suspend_session(app: &tauri::AppHandle, secondary: bool) {
     let scope = if secondary { "image-session" } else { "screen" };
-    for base in ["screen-tools", "screen-ink"] {
-        if let Some(w) = app.get_webview_window(&session::label(scope, base)) {
-            if !w.is_visible().unwrap_or(true) {
-                suspend_window(&w);
-            }
+    if let Some(w) = app.get_webview_window(&session::label(scope, "screen-tools")) {
+        if !w.is_visible().unwrap_or(true) {
+            suspend_window(&w);
         }
     }
 }
-/// Label of the tools window owned by `ink_label`, so both are released together.
-pub(crate) fn owned_tools(ink_label: &str) -> Option<String> {
-    ink_label.strip_suffix("-ink").map(|prefix| format!("{prefix}-tools"))
+/// Label of the tools window that may be owned by a selector overlay window,
+/// so ownership is detached before retiring the selector.
+pub(crate) fn owned_tools(selector_label: &str) -> Option<String> {
+    if selector_label.starts_with("screen-select-") {
+        Some("screen-tools".into())
+    } else if selector_label.starts_with("image-select-") {
+        Some("image-tools".into())
+    } else {
+        None
+    }
 }
 /// Hidden editor WebView: tell Chromium it is not shown, lower its memory target and
 /// suspend its renderer. `wake_window` undoes it before the next use.
@@ -140,72 +293,49 @@ pub fn context_for(app:&tauri::AppHandle,scope:&str)->Option<Context> {
 pub(crate) fn region_for(app:&tauri::AppHandle,scope:&str)->Option<Region> {
     *session::editor(app,scope).region.lock().unwrap_or_else(|e|e.into_inner())
 }
-fn window(
-    app: &tauri::AppHandle,
-    label: &str,
-    protected: bool,
-) -> Result<tauri::WebviewWindow, String> {
+fn tools_window(app: &tauri::AppHandle, label: &str) -> Result<tauri::WebviewWindow, String> {
     // An editor being destroyed for idleness is waited out and rebuilt, never reused.
     if let Some(w) = crate::lifecycle::usable(app, label) {
         return Ok(w);
     }
-    let builder = tauri::WebviewWindowBuilder::new(
+    let window = tauri::WebviewWindowBuilder::new(
         app,
         label,
-        tauri::WebviewUrl::App(format!("overlay.html?view={}",label.replacen("image-","screen-",1)).into()),
+        tauri::WebviewUrl::App("overlay.html?view=screen-tools".into()),
     )
-    .title(match label.replacen("image-","screen-",1).as_str() {
-        "screen-tools" => "Whispera · Herramientas de captura",
-        _ => "Whispera · Anotaciones",
-    })
+    .title("Whispera · Herramientas de captura")
     .transparent(true)
     .background_color(tauri::window::Color(0, 0, 0, 0))
-    .content_protected(protected)
+    .content_protected(true)
     .decorations(false)
     .shadow(false)
     .always_on_top(true)
     .skip_taskbar(true)
     .resizable(false)
     .visible(false)
-    .focused(false);
-    // Owned tool windows stay above the ink when it gains focus. Merely
-    // setting an already-topmost window topmost again does not establish this
-    // ordering; the ink could then intercept every subsequent toolbar click.
-    let builder = if protected && !label.ends_with("-ink") {
-        builder
-            .parent(
-                &app.get_webview_window(&session::label(label,"screen-ink"))
-                    .ok_or("Editor no disponible")?,
-            )
-            .map_err(|e| e.to_string())?
-    } else {
-        builder
-    };
-    let window = builder.build().map_err(|e| e.to_string())?;
+    .focused(false)
+    .build()
+    .map_err(|e| e.to_string())?;
+    screen::mark_capture_tool_window(&window);
     crate::memory_guard::watch_renderer(&window);
-    if label.ends_with("-ink") {
-        let app = app.clone();
-        window.on_window_event(move |event| {
-            if matches!(event, tauri::WindowEvent::Focused(true)) {
-                raise_controls(&app);
-            }
-        });
-    }
     Ok(window)
 }
-fn prepare_windows(app: &tauri::AppHandle, scope: &str) -> Result<[tauri::WebviewWindow; 2], String> {
-    let editor=session::editor(app,scope);
-    let _gate=editor.windows.lock().map_err(|_|"Herramientas ocupadas")?;
-    let ink=window(app,&session::label(scope,"screen-ink"),session::secondary(scope))?;
-    let tools=window(app,&session::label(scope,"screen-tools"),true)?;
-    // Resume a WebView suspended by the idle cleanup before any event is sent to it.
-    for w in [&ink,&tools] {wake_window(w);}
-    Ok([ink,tools])
+fn prepare_tools(app: &tauri::AppHandle, scope: &str) -> Result<tauri::WebviewWindow, String> {
+    let editor = session::editor(app, scope);
+    let _gate = editor.windows.lock().map_err(|_| "Herramientas ocupadas")?;
+    let tools = tools_window(app, &session::label(scope, "screen-tools"))?;
+    wake_window(&tools);
+    if session::selector(scope) {
+        if let Ok(overlay) = screen::ensure_overlay_window(app, scope) {
+            wake_window(&overlay);
+        }
+    }
+    Ok(tools)
 }
-/// Creates the ink and tool windows now (or waits for a running warm-up) without
-/// configuring them, so a caller can do it outside the capture gate.
+/// Creates the tools window now (or waits for a running warm-up) without
+/// configuring it, so a caller can do it outside the capture gate.
 pub(crate) fn prepare(app: &tauri::AppHandle, scope: &str) -> Result<(), String> {
-    prepare_windows(app, scope).map(|_| ())
+    prepare_tools(app, scope).map(|_| ())
 }
 // Start only once the selector is visible. No extra sessions are created at
 // startup, and a fast selection shares this creation gate instead of racing it.
@@ -213,50 +343,64 @@ pub(crate) fn warm(app: &tauri::AppHandle, scope: &str) {
     if session::editor(app,scope).warming.swap(true,Ordering::SeqCst) {return;}
     let app=app.clone();let scope=scope.to_string();
     tauri::async_runtime::spawn_blocking(move||{
-        if let Err(error)=prepare_windows(&app,&scope) {
+        if let Err(error)=prepare_tools(&app,&scope) {
             let _=app.state::<crate::storage::Store>().event(&format!("Preparacion de herramientas: {error}"));
         }
         session::editor(&app,&scope).warming.store(false,Ordering::SeqCst);
     });
 }
 pub(crate) fn raise_controls(app: &tauri::AppHandle) {
-    let mut windows=Vec::new();
+    let mut candidates = Vec::new();
     #[cfg(windows)]
     let mut native_anchors: Vec<(bool, tauri::WebviewWindow)> = Vec::new();
-    let image_freeze_visible=app.webview_windows().iter().any(|(label,window)|label.starts_with("image-freeze-")&&window.is_visible().unwrap_or(false))
+    let image_freeze_visible = app
+        .webview_windows()
+        .iter()
+        .any(|(label, window)| label.starts_with("image-freeze-") && window.is_visible().unwrap_or(false))
         || screen::native_backdrop_active(true);
-    for scope in ["screen","image-session"] {
-        let secondary=session::secondary(scope);
+    for scope in ["screen", "image-session"] {
+        let secondary = session::secondary(scope);
         // Keep the ongoing video's input surfaces below the still-image freeze.
-        if !secondary&&image_freeze_visible {continue;}
-        // The still editor must also stay above the primary video's controls.
-        if let Some(ink)=app.get_webview_window(&session::label(scope,"screen-ink")) {
-            if ink.is_visible().unwrap_or(false){
+        if !secondary && image_freeze_visible {
+            continue;
+        }
+        // The unified overlay (`screen-select-*` / `image-select-*`) sits above the
+        // native backdrop and below `screen-tools`. Check `is_visible()` on the main
+        // thread so queued `window.show()` calls have already executed before ordering.
+        for (label, source) in app.webview_windows() {
+            if label.starts_with(if secondary { "image-select-" } else { "screen-select-" }) {
                 #[cfg(windows)]
                 if screen::native_backdrop_active(secondary) {
-                    native_anchors.push((secondary, ink.clone()));
+                    native_anchors.push((secondary, source.clone()));
                 }
-                windows.push(ink);
+                candidates.push(source);
             }
         }
-        for (label,source) in app.webview_windows() {
-            if label.starts_with(if secondary{"image-select-"}else{"screen-select-"})&&source.is_visible().unwrap_or(false){windows.push(source);}
-        }
-        if let Some(window)=app.get_webview_window(&session::label(scope,"screen-tools")) {
-            if window.is_visible().unwrap_or(false){windows.push(window);}
+        if let Some(window) = app.get_webview_window(&session::label(scope, "screen-tools")) {
+            candidates.push(window);
         }
     }
-    let app_copy=app.clone();
-    let _=app.run_on_main_thread(move||{
-        for window in windows {
+    let app_copy = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        for window in candidates {
+            if !window.is_visible().unwrap_or(false) {
+                continue;
+            }
             // Tao skips set_always_on_top(true) when the flag is already true.
-            // Reorder the actual HWND so the ink cannot cover the white border.
-            let result=raise_window(&window);
-            if let Err(error)=result {let _=app_copy.state::<crate::storage::Store>().event(&format!("No se pudo mostrar el borde de captura: {error}"));}
+            // Reorder the actual HWND so the overlay cannot cover the toolbar.
+            let result = raise_window(&window);
+            if let Err(error) = result {
+                let _ = app_copy
+                    .state::<crate::storage::Store>()
+                    .event(&format!("No se pudieron ordenar las ventanas de captura: {error}"));
+            }
         }
         #[cfg(windows)]
-        for (secondary, ink) in native_anchors {
-            if let Ok(hwnd) = ink.hwnd() {
+        for (secondary, overlay) in native_anchors {
+            if !overlay.is_visible().unwrap_or(false) {
+                continue;
+            }
+            if let Ok(hwnd) = overlay.hwnd() {
                 screen::lower_native_backdrop(secondary, windows::Win32::Foundation::HWND(hwnd.0));
             }
         }
@@ -520,9 +664,9 @@ fn screenshot(_app: &tauri::AppHandle, region: Region, exclude_ink: bool) -> Res
 }
 #[cfg(windows)]
 fn screenshot(app: &tauri::AppHandle, region: Region, exclude_ink: bool) -> Result<Vec<u8>, String> {
-    // A hidden ink window may still be in DWM's close animation. Exclude it
-    // only while sampling, then restore its affinity for video annotations.
-    let _ink_exclusion=if exclude_ink {app.get_webview_window("screen-ink")} else {None}.map(|window| {
+    // A hidden or visible primary overlay window may still be in DWM's close animation.
+    // Exclude it only while sampling, then restore its affinity for video annotations.
+    let _ink_exclusion=if exclude_ink {active_overlay_window(app, false)} else {None}.map(|window| {
         let hwnd=windows::Win32::Foundation::HWND(window.hwnd().map_err(|e|e.to_string())?.0);
         crate::screen_capture::InkExclusion::new(hwnd)
     }).transpose()?;
@@ -812,6 +956,7 @@ fn open_session(
         monitor_width: monitor.width as f64 / scale,
         monitor_height: monitor.height as f64 / scale,
         source_label: source_label.into(),
+        embedded_ink: source.is_some(),
         frame_color: app
             .state::<crate::storage::Store>()
             .get::<screen::Preferences>("screen_preferences")
@@ -822,6 +967,10 @@ fn open_session(
     let mut docks=app.state::<crate::storage::Store>().get::<crate::capture_docks::Docks>("capture_dock_preferences").unwrap_or_default();
     docks.sanitize();
     editor.compact.store(docks.tools.compact,Ordering::SeqCst);
+    editor.has_marks.store(false, Ordering::SeqCst);
+    editor.can_undo.store(false, Ordering::SeqCst);
+    editor.can_redo.store(false, Ordering::SeqCst);
+    if let Ok(mut tool) = editor.tool.lock() { *tool = "pointer".into(); }
     *editor.docks.lock().map_err(|_|"Controles ocupados")?=docks;
     *editor.opening.lock().map_err(|_|"Editor ocupado")?=Some((opening,Default::default()));
     *editor.region.lock().map_err(|_| "Editor ocupado")? = Some(region);
@@ -830,31 +979,36 @@ fn open_session(
     *editor.raw_image.lock().map_err(|_| "Editor ocupado")? = raw_image;
     *editor.context.lock().map_err(|_| "Editor ocupado")? = Some(ctx.clone());
     *editor.feedback.lock().map_err(|_| "Editor ocupado")? = serde_json::json!({});
-    let [ink,tools] = prepare_windows(app,source_label)?;
-    #[cfg(target_os = "macos")]
-    crate::screen_capture::macos::window_action(&ink, if kind == "video" && !session::secondary(source_label) { 4 } else { 5 }, None)?;
-    screen::place_window(&ink, region)?;
-    ink.set_ignore_cursor_events(kind == "video")
-        .map_err(|e| e.to_string())?;
-    ink.set_focusable(kind != "video")
-        .map_err(|e| e.to_string())?;
-    if session::secondary(source_label){screen::protect(&ink)?;} else {screen::hide_border(&ink);}
+    let overlay = match source {
+        Some(window) => window.clone(),
+        None => screen::ensure_overlay_window(app, source_label)?,
+    };
+    let tools = prepare_tools(app, source_label)?;
+    wake_window(&overlay);
+    if !ctx.embedded_ink {
+        // Windows native image capture: the native selector owns the frozen backdrop
+        // and resize handles; the unified WebView sits directly over `region`.
+        screen::protect(&overlay)?;
+        screen::set_frame_region(&overlay, None)?;
+        screen::place_window(&overlay, region)?;
+        overlay.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+        overlay.set_focusable(true).map_err(|e| e.to_string())?;
+        screen::update_native_backdrop(session::secondary(source_label), region);
+    } else {
+        if kind == "image" {
+            screen::frozen_dim(&overlay, Some(rect), false);
+        }
+        sync_overlay_input(app, &ctx)?;
+    }
     screen::protect(&tools)?;
     let _ = crate::floating_window::set_pixel_rects(&tools, None, 0);
     tools.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+    set_tools_owner(&tools, Some(&overlay));
     place_controls(&tools, &ctx, region, monitor, false)?;
-    for w in [&ink, &tools] {
-        session::emit_window(&w,"screen-editor-reset", &ctx)
-            .map_err(|e| e.to_string())?;
-    }
     editor.configured.store(true, Ordering::SeqCst);
-    if let Some(source) = source {
-        source.set_ignore_cursor_events(false).map_err(|e|e.to_string())?;
-        screen::frozen_dim(source,Some(rect),false);
-        screen::set_frame_region(source,Some(rect))?;
-        session::emit_window(source,"screen-editor-reset",&ctx).map_err(|e|e.to_string())?;
-    } else {
-        screen::update_native_backdrop(session::secondary(source_label), region);
+    for w in [&overlay, &tools] {
+        session::emit_window(w, "screen-editor-reset", &ctx)
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -868,13 +1022,13 @@ pub(crate) fn resize(app:&tauri::AppHandle,source:&tauri::WebviewWindow,id:&str,
     *editor.region.lock().map_err(|_|"Editor ocupado")?=Some(region);
     *editor.context.lock().map_err(|_|"Editor ocupado")?=Some(ctx.clone());
     screen::update_native_backdrop(session::secondary(source.label()), region);
-    let ink=app.get_webview_window(&session::label(source.label(),"screen-ink")).ok_or("Editor no disponible")?;
-    screen::place_window(&ink, region)?;
+    if !ctx.embedded_ink {
+        screen::place_window(source, region)?;
+    } else if ctx.kind == "video" {
+        sync_overlay_input(app, &ctx)?;
+    }
     if let Some(window)=app.get_webview_window(&session::label(source.label(),"screen-tools")){place_controls(&window,&ctx,region,monitor,editor.compact.load(Ordering::SeqCst))?;}
-    // The image border restores its hit-test region after the updated DOM frame.
-    // Video reframing may wait for an encoder, so restore its region immediately.
-    if ctx.kind=="video" {screen::set_frame_region(source,Some(rect))?;}
-    for window in [Some(ink),app.get_webview_window(&session::label(source.label(),"screen-tools")),Some(source.clone())].into_iter().flatten(){
+    for window in [Some(source.clone()),app.get_webview_window(&session::label(source.label(),"screen-tools"))].into_iter().flatten(){
         session::emit_window(&window,"screen-editor-reset",&ctx).map_err(|e|e.to_string())?;
     }
     raise_controls(app);
@@ -886,11 +1040,11 @@ pub(crate) fn native_resize_state(app: &tauri::AppHandle, source_label: &str, ac
     if !editor.configured.load(Ordering::SeqCst) {
         return;
     }
-    if let Some(ink) = app.get_webview_window(&session::label(source_label, "screen-ink")) {
+    if let Some(overlay) = app.get_webview_window(source_label) {
         if active {
-            let _ = ink.hide();
+            let _ = overlay.hide();
         } else {
-            let _ = ink.show();
+            let _ = overlay.show();
             raise_controls(app);
         }
     }
@@ -933,16 +1087,16 @@ pub(crate) fn resize_native_rgba(
     *editor.context.lock().map_err(|_| "Editor ocupado")? = Some(ctx.clone());
     // The native selector has already applied the released rectangle. Posting it
     // back here could overwrite the preview from a newer drag.
-    let ink = app
-        .get_webview_window(&session::label(source_label, "screen-ink"))
+    let overlay = app
+        .get_webview_window(source_label)
         .ok_or("Editor no disponible")?;
-    screen::place_window(&ink, region)?;
-    let _ = ink.show();
+    screen::place_window(&overlay, region)?;
+    let _ = overlay.show();
     if let Some(tools) = app.get_webview_window(&session::label(source_label, "screen-tools")) {
         place_controls(&tools, &ctx, region, monitor, editor.compact.load(Ordering::SeqCst))?;
         session::emit_window(&tools, "screen-editor-reset", &ctx).map_err(|e| e.to_string())?;
     }
-    session::emit_window(&ink, "screen-editor-reset", &ctx).map_err(|e| e.to_string())?;
+    session::emit_window(&overlay, "screen-editor-reset", &ctx).map_err(|e| e.to_string())?;
     raise_controls(app);
     Ok(())
 }
@@ -981,12 +1135,27 @@ pub fn screen_editor_ready(
     if !session::editor(&app,&id).configured.load(Ordering::SeqCst) {
         return Ok(false);
     }
-    if !["screen-tools", "screen-ink", "screen-hud"].iter().any(|base|session::label(&id,base)==window.label()) {
+    let is_overlay = window.label() == ctx.source_label;
+    if !is_overlay && !["screen-tools", "screen-hud"].iter().any(|base| session::label(&id, base) == window.label()) {
         return Err("Vista incorrecta".into());
     }
-    window.show().map_err(|e| e.to_string())?;
-    if window.label() == session::label(&id,"screen-ink") && ctx.kind == "image" {
-        window.set_focus().map_err(|e| e.to_string())?;
+    if is_overlay && ctx.kind == "video" {
+        // Keep tao's WindowFlags::VISIBLE in sync (never bypass via raw ShowWindow,
+        // which made tao hide the overlay on the first set_focusable/set_ignore_cursor_events).
+        // Keeping WS_EX_NOACTIVATE set while pointer is active avoids stealing focus.
+        let focusable = session::editor(&app, &id).current_tool() != "pointer";
+        let shown = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let _ = shown.set_focusable(focusable);
+                let _ = shown.show();
+            })
+            .map_err(|e| e.to_string())?;
+    } else {
+        window.show().map_err(|e| e.to_string())?;
+        if is_overlay && ctx.kind == "image" {
+            window.set_focus().map_err(|e| e.to_string())?;
+        }
     }
     // Focusing the ink window can raise it above other topmost windows.
     // Restore the editable border afterwards so it never disappears behind the image.
@@ -1231,26 +1400,21 @@ pub fn screen_editor_action(
         {
             return Err("Herramienta desconocida".into());
         }
-        if let Some(w) = app.get_webview_window(&session::label(&id,"screen-ink")) {
-            let passthrough = ctx.kind == "video" && tool == "pointer";
-            w.set_ignore_cursor_events(passthrough)
-                .map_err(|e| e.to_string())?;
-            w.set_focusable(!passthrough).map_err(|e| e.to_string())?;
-            if !passthrough {
-                w.set_focus().map_err(|e| e.to_string())?;
+        let editor = session::editor(&app, &id);
+        if let Ok(mut current) = editor.tool.lock() {
+            *current = tool.into();
+        }
+        if ctx.embedded_ink {
+            if let Some(overlay) = app.get_webview_window(&ctx.source_label) {
+                session::emit_window(&overlay, "screen-frame-locked", tool != "pointer")
+                    .map_err(|e| e.to_string())?;
             }
         }
-        // A drawing tool locks the frame so drawing near the border never grabs a handle;
-        // the pointer unlocks it. The frame disables its own handles: making the window
-        // click-through adds WS_EX_LAYERED, which turns the WebView2 ring white.
-        if let Some(selector) = app.get_webview_window(&ctx.source_label) {
-            session::emit_window(&selector, "screen-frame-locked", tool != "pointer")
-                .map_err(|e| e.to_string())?;
-        }
+        sync_overlay_input(&app, &ctx)?;
         raise_controls(&app);
     }
     app.emit_to(
-        session::label(&id,"screen-ink"),
+        &ctx.source_label,
         "screen-editor-action",
         serde_json::json!({"id":id,"action":action}),
     )
@@ -1262,11 +1426,25 @@ pub fn screen_editor_feedback(
     id: String,
     feedback: serde_json::Value,
 ) -> Result<(), String> {
-    context(&app, &id)?;
-    *session::editor(&app,&id)
+    let ctx = context(&app, &id)?;
+    let editor = session::editor(&app, &id);
+    let can_undo = feedback["canUndo"].as_bool().unwrap_or(false);
+    let can_redo = feedback["canRedo"].as_bool().unwrap_or(false);
+    let has_marks = feedback["count"].as_u64().unwrap_or(0) > 0;
+    editor.can_undo.store(can_undo, Ordering::SeqCst);
+    editor.can_redo.store(can_redo, Ordering::SeqCst);
+    let prev_marks = editor.has_marks.swap(has_marks, Ordering::SeqCst);
+    *editor
         .feedback
         .lock()
         .map_err(|_| "Editor ocupado")? = feedback.clone();
+    sync_global_undo(&app);
+    if ctx.kind == "video" && ctx.embedded_ink && prev_marks != has_marks {
+        if let Some(overlay) = app.get_webview_window(&ctx.source_label) {
+            let _ = session::emit_window(&overlay, "screen-frame-marks", has_marks);
+        }
+        let _ = sync_overlay_input(&app, &ctx);
+    }
     app.emit_to(
         session::label(&id,"screen-tools"),
         "screen-editor-feedback",
@@ -1285,7 +1463,8 @@ pub fn screen_editor_print(
     id: String,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
-    if context(&app, &id)?.kind != "image" || window.label() != session::label(&id,"screen-ink") {
+    let ctx = context(&app, &id)?;
+    if ctx.kind != "image" || window.label() != ctx.source_label {
         return Err("No hay imagen para imprimir".into());
     }
     window.print().map_err(|e| e.to_string())
@@ -1328,7 +1507,7 @@ pub async fn screen_image_export(
     let logger = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let ctx = context(&app, &id)?;
-        if ctx.kind != "image" || window.label() != session::label(&id,"screen-ink") || bytes.len() > 64 * 1024 * 1024 {
+        if ctx.kind != "image" || window.label() != ctx.source_label || bytes.len() > 64 * 1024 * 1024 {
             return Err("Imagen no disponible".into());
         }
         let started=Instant::now();
@@ -1594,10 +1773,10 @@ mod tests {
         }
     }
     #[test]
-    fn releasing_an_ink_window_also_releases_the_tools_it_owns() {
-        assert_eq!(owned_tools("screen-ink").as_deref(), Some("screen-tools"));
-        assert_eq!(owned_tools("image-ink").as_deref(), Some("image-tools"));
-        for label in ["screen-tools", "screen-select-0", "screen-freeze-1", "main"] {
+    fn detaching_selector_owner_identifies_session_tools() {
+        assert_eq!(owned_tools("screen-select-0").as_deref(), Some("screen-tools"));
+        assert_eq!(owned_tools("image-select-1").as_deref(), Some("image-tools"));
+        for label in ["screen-tools", "screen-freeze-1", "main"] {
             assert_eq!(owned_tools(label), None, "{label}");
         }
     }
@@ -1704,6 +1883,7 @@ mod tests {
                         monitor_width:width as f64/scale,
                         monitor_height:height as f64/scale,
                         source_label:"screen-select-0".into(),
+                        embedded_ink: true,
                         width: rw as f64 / scale,
                         height: rh as f64 / scale,
                         scale,
@@ -1768,7 +1948,7 @@ mod tests {
         let monitor=Region{x:0,y:0,width:1920,height:1080,..Default::default()};
         for x in [0,1220] {
             let region=Region{x,y:0,width:700,height:1080,..Default::default()};
-            let ctx=Context{id:"test".into(),kind:"image".into(),width:700.,height:1080.,scale:1.,frame_color:"#ffffff".into(),hud_scale:1.,hud_above:false,rect:Rect{x:x as f64,y:0.,width:700.,height:1080.},monitor_width:1920.,monitor_height:1080.,source_label:"screen-select-0".into()};
+            let ctx=Context{id:"test".into(),kind:"image".into(),width:700.,height:1080.,scale:1.,frame_color:"#ffffff".into(),hud_scale:1.,hud_above:false,rect:Rect{x:x as f64,y:0.,width:700.,height:1080.},monitor_width:1920.,monitor_height:1080.,source_label:"screen-select-0".into(),embedded_ink:true};
             let mut before=crate::capture_docks::Docks::default();
             before.tools.size=Some((50.,450.)); before.hud.size=Some((420.,56.));
             let mut after=before.clone(); after.tools.size=Some((78.,680.));

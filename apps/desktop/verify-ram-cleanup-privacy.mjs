@@ -70,27 +70,29 @@ try{
   };
   await page.addInitScript({content:`(${installNativeMock})();(${setup})();`});
   await page.goto(base+'/?view=settings');
-  await page.getByRole('heading',{name:'Transcripción',exact:true}).waitFor();
+  await page.locator('.q-rail').getByRole('button',{name:'Transcripción',exact:true}).click();await page.getByRole('heading',{name:'Transcripción',exact:true}).waitFor();
 
   // Toggle smart pause chunking option.
+  await page.getByRole('button',{name:'Comportamiento',exact:true}).click();
   const pauseSwitch=page.locator('#smart-pause-chunking');
   assert.equal(await pauseSwitch.getAttribute('aria-checked'),'true');
   await pauseSwitch.click();
   assert.equal(await pauseSwitch.getAttribute('aria-checked'),'false');
 
   // Application: Low-RAM mode, live RAM stats, release button, two-tier retention, disk quota & clean now.
-  await page.getByRole('button',{name:'Aplicación',exact:true}).click();
+  await page.getByRole('button',{name:'Todas las secciones'}).click();await page.getByRole('button',{name:'Aplicación',exact:true}).click();
   await page.getByText(/84 MB activos/).waitFor();
   await page.locator('#app-low-ram').click();
   assert.equal(await page.locator('#app-low-ram').getAttribute('aria-checked'),'true');
   await page.getByRole('button',{name:'Liberar RAM inactiva',exact:true}).click();
   await page.getByText(/52 MB activos/).waitFor();
 
+  await page.getByRole('button',{name:'Almacenamiento',exact:true}).click();
   await page.getByRole('button',{name:'Limpiar espacio ahora',exact:true}).click();
   await page.getByText(/145\.0 MB liberados/).waitFor();
 
   // Clipboard browser: secret is censored by default, revealable temporarily, censorable manually & purgeable.
-  await page.getByRole('button',{name:'Portapapeles',exact:true}).click();
+  await page.getByRole('button',{name:'Todas las secciones'}).click();await page.getByRole('button',{name:'Portapapeles',exact:true}).click();
   await page.getByText('Clave API',{exact:true}).waitFor();
   assert.equal(await page.getByText('sk-proj-supersecret999999999999').count(),0,'secret must not render in plain text while censored');
   await page.getByRole('button',{name:'Revelar temporalmente',exact:true}).click();

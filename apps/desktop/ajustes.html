@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Whisperra · Ajustes 06</title><link rel="icon" href="/whisperra-dog.svg"></head>
+<body style="margin:0;background:#111724"><div id="root"></div>
+<script type="module">
+  history.replaceState({},'', '?view=ajustes06')
+  if (!localStorage.getItem('whispera-v2-preview')) {
+    const history = ['Confirmemos el horario de la reunión de mañana.', 'Ya está lista la nueva versión de escritorio.', 'Pasame las capturas cuando puedas.'].map((text,i)=>({text,id:'demo-'+i,timestamp:new Date(Date.now()-[2,12,34][i]*60000).toISOString()}))
+    localStorage.setItem('whispera-v2-preview',JSON.stringify({history, settings:{transcriptionEngine:'local',localModel:'parakeet-v3',hotkey:'Ctrl+Espacio',autoCopy:false}}))
+  }
+  import('/src/main.tsx')
+</script></body></html>

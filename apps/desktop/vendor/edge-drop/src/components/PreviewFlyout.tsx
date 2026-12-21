@@ -1,3 +1,4 @@
+import { Copy, FolderOpen } from 'lucide-react'
 import { useState, useRef, useEffect } from 'react'
 import VideoTranscript from './VideoTranscript'
 import VideoPlayer from './VideoPlayer'
@@ -55,13 +56,22 @@ const flyoutVariants = {
 }
 
 export function PreviewFlyout({ isRight }: { isRight: boolean }) {
+  const active = useStore(s => !!s.previewItemId && s.open)
+  return active ? <MountedPreview isRight={isRight} /> : null
+}
+
+function MountedPreview({ isRight }: { isRight: boolean }) {
   const { t } = useTranslation()
   const previewItemId = useStore((s) => s.previewItemId)
   const items = useStore((s) => s.items)
   const settings = useStore((s) => s.settings)
   const adaptiveSpring = useAdaptiveSpring()
 
-  const item = previewItemId ? items.find((i) => i.id === previewItemId) : null
+  const selected = previewItemId ? items.find((i) => i.id === previewItemId) : null
+  const item = selected?.sensitive ? null : selected
+  useEffect(() => {
+    if (previewItemId && !item) useStore.getState().setPreviewItemId(null)
+  }, [previewItemId, item])
 
   const stickPosition = (settings.stickPosition || (isRight ? 'right' : 'left')) as 'left' | 'right' | 'top'
   const isTop = stickPosition === 'top'
@@ -75,13 +85,18 @@ export function PreviewFlyout({ isRight }: { isRight: boolean }) {
   const maxY = screenH - panelH / 2
   const vOffset = settings.verticalOffset ?? 0.5
   const midY = Math.round(minY + vOffset * (maxY - minY))
-  const panelTop = midY - panelH / 2
 
   const reduceMotion = settings.reduceMotion || adaptiveSpring.type === 'tween'
 
   const dockWidth = Math.min(screenW - 60, 1080)
-  const flyoutWidth = 440
-  const maxFlyoutHeight = isHorizontal ? Math.min(460, Math.max(200, screenH - 240)) : Math.max(100, panelH - 24)
+  const flyoutWidth = Math.max(220, Math.min(440, screenW - (isHorizontal ? 32 : 302)))
+  // The flyout may grow past the panel (video + transcript) but never past the screen.
+  const FLYOUT_MARGIN = 16
+  const maxFlyoutHeight = isHorizontal ? Math.max(200, screenH - 222 - FLYOUT_MARGIN) : Math.max(100, screenH - FLYOUT_MARGIN * 2)
+  // Vertical docks centre the flyout on the panel; flex spacers weighted by the
+  // room above/below keep it centred there and clamp it inside the screen.
+  const roomAbove = Math.max(1, midY - FLYOUT_MARGIN)
+  const roomBelow = Math.max(1, screenH - FLYOUT_MARGIN - midY)
 
   const dockLeft = Math.round((screenW - dockWidth) / 2)
   const previewItemRect = useStore((s) => s.previewItemRect)
@@ -114,7 +129,7 @@ export function PreviewFlyout({ isRight }: { isRight: boolean }) {
           right: flyoutLeft + flyoutWidth
         })
       } else {
-        const top = panelTop + (panelH - h) / 2
+        const top = FLYOUT_MARGIN + flyoutRef.current.offsetTop
         useStore.getState().setPreviewFlyoutRect({ top, bottom: top + h })
       }
     }
@@ -129,7 +144,7 @@ export function PreviewFlyout({ isRight }: { isRight: boolean }) {
       window.removeEventListener('resize', updateRect)
       useStore.getState().setPreviewFlyoutRect(null)
     }
-  }, [item?.id, panelTop, panelH, isHorizontal, isTop, dockLeft, flyoutLeft, flyoutWidth])
+  }, [item?.id, roomAbove, roomBelow, isHorizontal, isTop, dockLeft, flyoutLeft, flyoutWidth])
 
   // Dismiss preview flyout when user clicks inside the clipboard shelf (outside the flyout)
   useEffect(() => {
@@ -284,23 +299,24 @@ export function PreviewFlyout({ isRight }: { isRight: boolean }) {
                 }
               : {
                   position: 'absolute',
-                  top: panelTop,
-                  height: panelH,
+                  top: FLYOUT_MARGIN,
+                  height: screenH - FLYOUT_MARGIN * 2,
                   [isRight ? 'right' : 'left']: 'var(--panel-width)',
                   marginLeft: isRight ? 0 : 12,
                   marginRight: isRight ? 12 : 0,
-                  width: 440,
+                  width: flyoutWidth,
                   display: 'flex',
-                  alignItems: 'center',
+                  flexDirection: 'column',
                   pointerEvents: 'none',
                   zIndex: 5,
                   originX: isRight ? 1 : 0,
-                  originY: 0.5,
+                  originY: roomAbove / (roomAbove + roomBelow),
                   willChange: 'transform, opacity',
                   backfaceVisibility: 'hidden',
                 }
           }
         >
+          {!isHorizontal && <div aria-hidden="true" style={{ flex: `${roomAbove} 1 0px`, minHeight: 0 }} />}
           <div
             ref={flyoutRef}
             className="preview-flyout"
@@ -311,6 +327,8 @@ export function PreviewFlyout({ isRight }: { isRight: boolean }) {
             style={{
               width: '100%',
               maxHeight: maxFlyoutHeight,
+              flex: '0 1 auto',
+              minHeight: 0,
               background: dragOver ? 'rgba(15, 30, 18, 0.95)' : '#141414',
               borderRadius: 20,
               border: dragOver ? '2px dashed #4caf50' : 'none',
@@ -348,7 +366,7 @@ export function PreviewFlyout({ isRight }: { isRight: boolean }) {
             </div>
           )}
           {/* Content — even bezels, no header chrome */}
-          <div style={{ padding: selectedKeys.size > 0 ? '20px 20px 68px 20px' : '20px', overflowY: 'auto', overflowX: 'hidden', scrollbarWidth: 'none', msOverflowStyle: 'none', flex: 1, minHeight: 0 }}>
+          <div className="preview-flyout-body" style={{ padding: selectedKeys.size > 0 ? '20px 20px 68px 20px' : '20px', overflowY: 'auto', overflowX: 'hidden', scrollbarWidth: 'none', msOverflowStyle: 'none', flex: 1, minHeight: 0 }}>
             <PreviewContent
               item={item}
               selectedKeys={selectedKeys}
@@ -507,6 +525,7 @@ export function PreviewFlyout({ isRight }: { isRight: boolean }) {
             )}
           </AnimatePresence>
           </div>
+          {!isHorizontal && <div aria-hidden="true" style={{ flex: `${roomBelow} 1 0px`, minHeight: 0 }} />}
         </motion.div>
       )}
     </AnimatePresence>,
@@ -1041,13 +1060,12 @@ function PreviewContent({
 
     if (item.data.paths.length === 1 && /\.(mp4|webm|mov|mkv|avi)$/i.test(item.data.paths[0])) {
       const path = item.data.paths[0]
-      return <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <VideoPlayer key={path} src={(window as any).__previewFiles?.[path] || ''}/>
-        <VideoTranscript path={path}/>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <QuickActionButton title={t('flyout.copyFile')} icon={CopyIcon}
-            onClick={() => useStore.getState().copy(item.id)} solidDark={true} />
-          <ExplorerButton path={path} title={t('flyout.openInExplorer')} solidDark={true} />
+      return <div className="wr-movie">
+        <VideoPlayer key={`player:${path}`} src={(window as any).__previewFiles?.[path] || ''}/>
+        <VideoTranscript key={`transcript:${path}`} path={path}/>
+        <div className="wr-movie-actions">
+          <button onClick={() => useStore.getState().copy(item.id)}><Copy size={15}/>Copiar video</button>
+          <button onClick={() => window.edge.revealFile(path)}><FolderOpen size={15}/>Abrir carpeta</button>
         </div>
       </div>
     }
