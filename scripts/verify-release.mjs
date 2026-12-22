@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {nextVersion,updateLockVersion,stableBase} from './release-version.mjs';
 import {manifest,updateMessage} from './publish-release.mjs';
 assert.equal(nextVersion('0.2.15',[]),'0.2.15');
@@ -23,6 +24,11 @@ const m=manifest('0.2.15','kazu00001/Whispera-K','signature','Cambios');
 assert.equal(m.platforms['windows-x86_64'].url,'https://github.com/kazu00001/Whispera-K/releases/download/v0.2.15/Whispera_0.2.15_x64-setup.exe');
 assert.equal(m.platforms['windows-x86_64'].signature,'signature');
 assert.throws(()=>manifest('0.2.15','kazu00001/Whispera-K','',''));
+// Installed versions reject any other prefix, whatever name the repository has today.
+const installedPrefix='https://github.com/SikJa/Whispera/releases/download/';
+for(const repo of ['SikJa/Whispera','SikJa/Whisperra'])
+  assert.equal(manifest('0.2.51',repo,'signature','').platforms['windows-x86_64'].url,`${installedPrefix}v0.2.51/Whispera_0.2.51_x64-setup.exe`);
+assert.ok(readFileSync(new URL('../apps/desktop/src-tauri/src/updates.rs',import.meta.url),'utf8').includes(`"${installedPrefix}"`));
 assert.equal(updateMessage(' Un mensaje breve. '),'Un mensaje breve.');
 assert.throws(()=>updateMessage(''));
 assert.throws(()=>updateMessage('x'.repeat(281)));

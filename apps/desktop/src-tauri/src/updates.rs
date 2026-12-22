@@ -42,7 +42,14 @@ fn operation(flag:&AtomicBool)->Result<Operation<'_>,String>{
     flag.compare_exchange(false,true,Ordering::SeqCst,Ordering::SeqCst).map_err(|_|"Ya hay una consulta o actualización en curso")?;
     Ok(Operation(flag))
 }
-fn trusted(url:&str)->bool {url.starts_with("https://github.com/SikJa/Whispera/releases/download/")}
+/// The repository was renamed from SikJa/Whispera to SikJa/Whisperra; GitHub redirects the old
+/// name. Every build up to 0.2.50 accepts only the first prefix, so published manifests keep it
+/// (`scripts/publish-release.mjs`); both names belong to the same repository.
+const SOURCES:[&str;2]=["https://github.com/SikJa/Whispera/releases/download/","https://github.com/SikJa/Whisperra/releases/download/"];
+fn trusted(url:&str)->bool {SOURCES.iter().any(|source|url.starts_with(source))}
+const UNTRUSTED:&str="La actualización publicada no apunta al repositorio de Whisperra. Descargala desde la página de versiones.";
+/// Message for the panel: a rejected release is not a connection problem.
+fn failure(error:&str)->&str {if error==UNTRUSTED{UNTRUSTED}else{"No se pudo conectar con GitHub. Whispera volverá a intentarlo automáticamente."}}
 
 /// Version waiting to be installed, shown in the tray menu.
 pub fn available_version(app:&tauri::AppHandle)->Option<String>{let s=snapshot(app);if s.phase=="available"{s.version}else{None}}
@@ -73,7 +80,7 @@ async fn fetch_update(app:&tauri::AppHandle)->Result<Option<Update>,String>{
         };
         match crate::update_transport::configure(builder,routes).build().map_err(|e|e.to_string())?.check().await{
             Ok(update)=>{
-                if let Some(ref u)=update{if !trusted(u.download_url.as_str()){return Err("La actualización no proviene de SikJa/Whispera".into());}}
+                if let Some(ref u)=update{if !trusted(u.download_url.as_str()){return Err(UNTRUSTED.into());}}
                 app.state::<Updates>().recovery_route.store(recovery,Ordering::Relaxed);
                 return Ok(update);
             },
@@ -86,7 +93,7 @@ async fn check(app:tauri::AppHandle,manual:bool)->Result<Status,String> {
     let state=app.state::<Updates>();let _operation=operation(&state.operation)?;
     change(&app,|s|{if manual||s.version.is_none(){s.phase="checking".into();}s.error.clear();});
     let own=fetch_update(&app).await;
-    let result=async {
+    let result:Result<Status,String>=async {
         let update=own?;
         change(&app,|s|{s.version=update.as_ref().map(|u|u.version.clone());s.notes=update.as_ref().and_then(|u|u.body.clone()).unwrap_or_default();s.phase=if update.is_some(){"available"}else{"current"}.into();s.downloaded=0;s.total=None;});
         *state.available.lock().map_err(|_|"Actualizador ocupado")?=update;
@@ -98,7 +105,7 @@ async fn check(app:tauri::AppHandle,manual:bool)->Result<Status,String> {
     }.await;
     if let Err(ref e)=result {
         let _=app.state::<crate::storage::Store>().event(&format!("Consulta de actualización: {e}"));
-        change(&app,|s|{s.phase=if s.version.is_some(){"available"}else{"error"}.into();s.error="No se pudo conectar con GitHub. Whispera volverá a intentarlo automáticamente.".into();});
+        change(&app,|s|{s.phase=if s.version.is_some(){"available"}else{"error"}.into();s.error=failure(e).into();});
         return Err(snapshot(&app).error);
     }
     result
@@ -303,7 +310,8 @@ mod tests {
     }
     #[test]fn failed_checks_retry_soon_and_success_restores_normal_interval(){assert_eq!(retry_delay(0).as_secs(),1800);assert_eq!(retry_delay(1).as_secs(),30);assert_eq!(retry_delay(2).as_secs(),60);assert_eq!(retry_delay(3).as_secs(),120);assert_eq!(retry_delay(99).as_secs(),300);}
     #[test]fn new_work_cannot_race_with_installation(){let state=Updates::default();let guard=enter(&state).unwrap();state.installing.store(true,Ordering::SeqCst);assert!(enter(&state).is_err());assert_eq!(state.work.load(Ordering::SeqCst),1);drop(guard);assert_eq!(state.work.load(Ordering::SeqCst),0);state.installing.store(false,Ordering::SeqCst);assert!(enter(&state).is_ok());}
-    #[test]fn releases_only_come_from_this_repository(){assert!(trusted("https://github.com/SikJa/Whispera/releases/download/v0.2.15/Whispera.exe"));for u in ["http://github.com/kazu00001/Whispera-K/releases/download/x", "https://github.com.evil.test/kazu00001/Whispera-K/releases/download/x","https://github.com/another/repo/releases/download/x"]{assert!(!trusted(u));}}
+    #[test]fn a_rejected_release_is_not_reported_as_a_connection_problem(){assert_eq!(failure(UNTRUSTED),UNTRUSTED);assert!(failure("dns error").contains("conectar"));}
+    #[test]fn releases_only_come_from_this_repository(){for u in ["https://github.com/SikJa/Whispera/releases/download/v0.2.15/Whispera.exe","https://github.com/SikJa/Whisperra/releases/download/v0.2.50/Whispera_0.2.50_x64-setup.exe"]{assert!(trusted(u));}for u in ["https://github.com/SikJa/Whisperra-otra/releases/download/x","https://github.com/SikJa/Whisperra/raw/main/x","http://github.com/kazu00001/Whispera-K/releases/download/x", "https://github.com.evil.test/kazu00001/Whispera-K/releases/download/x","https://github.com/another/repo/releases/download/x"]{assert!(!trusted(u));}}
     #[test]
     fn native_updater_download_accepts_signed_bytes_and_rejects_tampering() {
         use std::io::{Read,Write};

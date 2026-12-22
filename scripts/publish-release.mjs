@@ -2,9 +2,13 @@ import {readFileSync,writeFileSync,existsSync,copyFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+// Installed versions up to 0.2.50 accept only installers under the name the repository had
+// before it was renamed, and GitHub redirects it. Keep publishing that name, or those
+// versions reject the update.
+const UPDATE_REPOS={'SikJa/Whisperra':'SikJa/Whispera'};
 export function manifest(version,repo,signature,notes){
   if(!/^\d+\.\d+\.\d+$/.test(version)||!/^[-\w]+\/[-\w]+$/.test(repo)||!signature.trim())throw Error('Datos de actualización incompletos');
-  return {version,notes,pub_date:new Date().toISOString(),platforms:{'windows-x86_64':{signature:signature.trim(),url:`https://github.com/${repo}/releases/download/v${version}/Whispera_${version}_x64-setup.exe`}}};
+  return {version,notes,pub_date:new Date().toISOString(),platforms:{'windows-x86_64':{signature:signature.trim(),url:`https://github.com/${UPDATE_REPOS[repo]??repo}/releases/download/v${version}/Whispera_${version}_x64-setup.exe`}}};
 }
 export function updateMessage(text){
   const value=text.trim();
