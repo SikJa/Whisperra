@@ -24,6 +24,7 @@ suites.push('video-processing');
 suites.push('idle-heartbeat','ink-performance','ink-layer','capture-entry');
 suites.push('local-engine','stt-providers','ram-cleanup-privacy');
 suites.push('dictation-options');
+suites.push('home-layout');
 const failures=[];
 try {
   for (const name of suites) {

@@ -9,6 +9,18 @@
 
 /* Inicio: the pill box replaces the folder thumbnail. */
 .wr06 .q-folder .q-folder-stage[data-artwork=pill]{width:260px;overflow:clip}
+/* The card can be narrower than its artwork: the artwork gives way, never the arrows. */
+.wr06 .q-main .q-folder-controls{grid-template-columns:minmax(0,1fr)}
+.wr06 .q-main .q-carousel{max-width:100%;min-width:0}
+.wr06 .q-main .q-carousel>button{flex:none}
+.wr06 .q-main .q-carousel>.q-folder-stage{flex:0 1 auto;min-width:0}
+@media(min-width:791px) and (max-width:1000px){
+  .wr06 .q-main .q-carousel{gap:6px}
+  .wr06 .q-keys .shortcut-settings-compact label>svg{display:none}
+  .wr06 .q-keys .shortcut-settings-compact .form-row{gap:6px;padding-left:0}
+  .wr06 .q-keys .shortcut-settings-compact label{flex:none}
+  .wr06 .q-keys .hotkey-field{min-width:0}
+}
 .wr06 .q-folder .q-folder-stage[data-artwork=pill]>*{width:323px;height:36px}
 
 /* Accent presets, then the free picker. */
@@ -21,7 +33,7 @@
 .wr06 .pill-accents .pill-accent:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .wr06 .pill-accents .pill-accent[aria-checked=true]{box-shadow:0 0 0 2px #0c0c0e,0 0 0 4px var(--swatch)}
 .wr06 .pill-accents .syka-color{margin-left:4px}
-.wr06 .q-main .q-folder-detail .pill-accents{justify-content:center;max-width:240px}
+.wr06 .q-main .q-folder-detail .pill-accents{justify-content:center;max-width:min(240px,100%)}
 .wr06 .q-main .q-folder-detail .pill-accents .syka-color{margin-left:0}
 .wr06 .q-main .q-folder-detail .pill-live-hint{text-align:center}
 

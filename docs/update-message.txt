@@ -1,1 +1,2 @@
-Whisperra renovada: Ajustes rediseñados con fondo y vista previa en vivo, píldora de dictado con texto en vivo, Claude y Codex por suscripción, rotación de claves de Groq, respaldos para archivos largos y video con transcripción en el portapapeles.
+Whisperra renovada: Ajustes nuevos, píldora con texto en vivo, Claude y Codex por suscripción y transcripción de videos.
+En esta versión: videos sin cortes de audio, píldora más nítida con lupa, menos consumo al minimizar y actualizaciones corregidas.

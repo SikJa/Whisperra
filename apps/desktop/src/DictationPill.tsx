@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { Pause, Play, Square, Volume2, VolumeX } from 'lucide-react';
-import { AutoLevel, HEIGHT, MAX_WIDTH, MIN_WIDTH, Motion, PillRenderer, previewLine, removedPrefix } from './dictation-pill-gl';
+import { alignCanvas, AutoLevel, HEIGHT, MAX_WIDTH, MIN_WIDTH, Motion, PillRenderer, previewLine, removedPrefix } from './dictation-pill-gl';
 import './dictation-pill.css';
 
 type Props = {
@@ -75,6 +75,7 @@ export default function DictationPill({ session, phase, text, level, time, muted
     let frame = 0;
     let shownRegion = regionFor(MIN_WIDTH);
     let pixelRatio = 0;
+    let aligned = false;
     let accent: string | undefined;
 
     const tick = (now: number) => {
@@ -93,6 +94,12 @@ export default function DictationPill({ session, phase, text, level, time, muted
         pixelRatio = ratio;
         element.width = Math.round(CANVAS_W * ratio);
         element.height = Math.round(CANVAS_H * ratio);
+        aligned = false;
+      }
+      // The entrance animates the dock's scale; measure once it is still.
+      if (!aligned && !element.parentElement?.getAnimations().some(entrance => entrance.playState === 'running')) {
+        aligned = true;
+        alignCanvas(element, state.scale / 0.85);
       }
       if (state.line !== painted) {
         if (!state.line) {

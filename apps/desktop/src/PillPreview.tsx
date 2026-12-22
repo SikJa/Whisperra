@@ -62,6 +62,8 @@ export default function PillPreview({ live, zoom = 1, accent = '', maxWidth = MA
     let visible = true;
     let pixelRatio = 0;
     let shownAccent: string | undefined;
+    /** Width the parent leaves for the pill, in screen pixels. */
+    let room = Infinity;
 
     const tick = (now: number) => {
       frame = 0;
@@ -114,7 +116,7 @@ export default function PillPreview({ live, zoom = 1, accent = '', maxWidth = MA
       motion.step(dt, recording ? loud : 0, reduce);
       cool += ((processing ? 1 : 0) - cool) * (reduce ? 1 : 1 - Math.exp(-dt / 0.12));
       renderer.draw({
-        width: Math.min(motion.width(), widest),
+        width: Math.min(motion.width(), widest, room / scale - MARGIN),
         level: motion.level,
         clock: motion.clock,
         processing: cool,
@@ -134,10 +136,13 @@ export default function PillPreview({ live, zoom = 1, accent = '', maxWidth = MA
       }
     });
     observer.observe(element);
+    const sizes = new ResizeObserver(([entry]) => { room = entry.contentRect.width; });
+    if (element.parentElement) sizes.observe(element.parentElement);
     frame = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      sizes.disconnect();
       renderer.dispose();
     };
   }, []);

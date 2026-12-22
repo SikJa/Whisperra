@@ -4,20 +4,47 @@
 // The shader, geometry and motion constants are kept as in the original;
 // only the host (WebGL2 + a 2D canvas for the glyph mask) changed. The colours
 // are uniforms derived from one accent; the default accent gives the original.
+// The newest words pass under a magnifier, and the glyphs are rasterised at the
+// resolution of the screen (the original drew them at a fixed 2x).
 
 export const HEIGHT = 28;
 export const MIN_WIDTH = 48;
 export const MAX_WIDTH = 315;
 export const PADDING = 26;
-const MASK_W = 1024;
-const MASK_H = 64;
-const DENSITY = 2;
-const END = MASK_W / DENSITY - 4;
+/** Glyph mask, in points. */
+const MASK_W = 512;
+const MASK_H = 32;
+const END = MASK_W - 4;
+/** Mask texels per screen pixel: one bilinear tap then averages exactly 2x2. */
+const OVERSAMPLE = 2;
 const MAX_PENDING = 152;
 /** The newest suffix kept for the pill, as in `blood_route::PREVIEW_BYTES`. */
 export const PREVIEW_CHARS = 768;
-const FONT = '400 24px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
-const TRACKING = 0.36;
+const FONT_SIZE = 12;
+const FONT = '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
+const TRACKING = 0.18;
+/** Baseline below the centre of the pill, in ems. */
+const BASELINE = 0.36;
+
+/**
+ * Magnifier over the newest words, in points from the end of the line: full zoom up to
+ * `LENS_FLAT`, then it eases back to normal size at `LENS_END`.
+ */
+const LENS_ZOOM = 1.4;
+const LENS_FLAT = 26;
+const LENS_END = 62;
+const LENS_K = 1 - 1 / LENS_ZOOM;
+/** Integral of the lens strength from the end of the line; same curve as `lens_area` below. */
+function lensArea(u: number) {
+  const t = Math.min(Math.max((u - LENS_FLAT) / (LENS_END - LENS_FLAT), 0), 1);
+  return Math.min(u, LENS_FLAT) + (LENS_END - LENS_FLAT) * (t - t ** 3 + t ** 4 / 2);
+}
+/** Room the last `length` points of the line take once magnified. */
+export function lensWidth(length: number) {
+  let width = length;
+  for (let i = 0; i < 12; i++) width = length + LENS_K * lensArea(width);
+  return width;
+}
 
 const VERTEX = `#version 300 es
 void main() {
@@ -30,6 +57,7 @@ precision highp float;
 uniform vec4 u_layout; // center in pixels (top-left origin), pixels per point, width
 uniform vec4 u_light;  // envelope, clock, processing, failure
 uniform vec4 u_text;   // line advance, pending advance, seconds at rest, reduce motion
+uniform vec4 u_lens;   // strength, full zoom up to, normal size from, magnified line advance
 uniform vec4 u_mask;   // density, line end, radius, horizontal padding
 uniform float u_height;
 uniform sampler2D u_glyphs;
@@ -39,28 +67,43 @@ out vec4 out_color;
 
 float ink(vec2 uv) { return textureLod(u_glyphs, uv, 0.0).a; }
 
-// The entering edge magnifies the letters. At the other edge the letters
-// bend back into the glass as they slip out of view.
+// Magnifier strength at a distance from the end of the line, and its integral.
+float lens_at(float u) { return 1.0 - smoothstep(u_lens.y, u_lens.z, u); }
+float lens_area(float u) {
+  float t = clamp((u - u_lens.y) / (u_lens.z - u_lens.y), 0.0, 1.0);
+  return min(u, u_lens.y) + (u_lens.z - u_lens.y) * (t - t * t * t + 0.5 * t * t * t * t);
+}
+
+// The newest words are magnified evenly in both axes. At the other edge the
+// letters bend back into the glass as they slip out of view.
 vec3 letters(vec2 p, float half_w) {
   float left = half_w + p.x;
   float right = half_w - p.x;
-  float edge = min(left, right);
   float bend = p.y * p.y;
-  float lens = (1.0 - smoothstep(3.0, 19.0, edge - 0.02 * bend)) * (1.0 - u_text.w);
-  float side = sign(p.x);
-  float inset = max(u_mask.w, half_w - u_text.x * 0.5);
-  float shown = u_text.x - u_text.y;
-  float offset = min(shown, 2.0 * (half_w - inset));
-  float x = u_mask.y - u_text.x + left - inset + shown - offset;
-  vec2 curved = vec2(x - side * lens * (1.55 + 0.027 * bend), p.y / (1.0 + 0.34 * lens));
+  float inset = max(u_mask.w, half_w - u_lens.w * 0.5);
+  float room = 2.0 * (half_w - inset);
+  float fits = room - u_lens.x * lens_area(room);
+  float pending = clamp(u_text.x - fits, 0.0, u_text.y);
+  // Only a line longer than the pill slips under the far edge; a short one stays clean.
+  float slip = (1.0 - smoothstep(3.0, 19.0, left - 0.02 * bend)) * (1.0 - u_text.w)
+    * smoothstep(0.0, 10.0, u_text.x - pending - fits);
+  float from_end = right - inset;
+  float zoom = lens_at(from_end);
+  float x = u_mask.y - pending - (from_end - u_lens.x * lens_area(from_end));
+  // At rest, normal-size letters sit on the pixel grid.
+  float rest = smoothstep(0.05, 0.3, u_text.z) * (1.0 - smoothstep(0.0, 0.08, zoom));
+  x = mix(x, round(x * u_mask.x) / u_mask.x, rest);
+  vec2 curved = vec2(x + slip * (1.55 + 0.027 * bend), p.y * (1.0 - u_lens.x * zoom) / (1.0 + 0.34 * slip));
   vec2 texel = u_mask.x / vec2(textureSize(u_glyphs, 0));
   vec2 uv = curved * texel + vec2(0.0, 0.5);
-  vec2 prism = vec2(0.71, 0.12) * lens * texel;
+  // Slight colour fringe where the glass curves: the rim of the magnifier and the far edge.
+  float fringe = max(0.45 * 4.0 * zoom * (1.0 - zoom) * abs(p.y) / u_mask.z, slip);
+  vec2 prism = vec2(0.71, 0.12) * fringe * texel;
   vec3 coverage = vec3(ink(uv - prism), ink(uv), ink(uv + prism));
   float fade = smoothstep(3.0, 13.0, left) * smoothstep(3.0, 12.0, right);
   float near = exp(-max(0.0, right - 21.0) * 0.011);
-  float fresh = near * (0.51 + 0.49 * exp(-1.8 * u_text.z));
-  return coverage * fade * mix(vec3(0.61, 0.62, 0.62), vec3(0.99, 0.98, 0.96), fresh);
+  float fresh = max(near * (0.6 + 0.4 * exp(-1.8 * u_text.z)), zoom);
+  return coverage * fade * mix(vec3(0.74, 0.75, 0.75), vec3(0.99, 0.98, 0.96), fresh);
 }
 
 // A compact level meter fills the space until the first words arrive.
@@ -246,11 +289,11 @@ export class Motion {
   }
 
   width() {
-    return Math.min(Math.max(this.advance - this.pending + PADDING, MIN_WIDTH), MAX_WIDTH);
+    return Math.min(Math.max(lensWidth(this.advance - this.pending) + PADDING, MIN_WIDTH), MAX_WIDTH);
   }
 
   target() {
-    return Math.min(Math.max(this.advance + PADDING, MIN_WIDTH), MAX_WIDTH);
+    return Math.min(Math.max(lensWidth(this.advance) + PADDING, MIN_WIDTH), MAX_WIDTH);
   }
 }
 
@@ -327,13 +370,17 @@ export class PillRenderer {
   private mask: CanvasRenderingContext2D;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private palette = pillPalette();
+  /** Mask texels per point, and the parity that puts the baseline between two pixel rows. */
+  private density = OVERSAMPLE;
+  private odd = 0;
+  private text = '';
 
   private constructor(gl: WebGL2RenderingContext, program: WebGLProgram, texture: WebGLTexture, mask: CanvasRenderingContext2D) {
     this.gl = gl;
     this.program = program;
     this.texture = texture;
     this.mask = mask;
-    for (const name of ['u_layout', 'u_light', 'u_text', 'u_mask', 'u_height', 'u_glyphs', 'u_pal'])
+    for (const name of ['u_layout', 'u_light', 'u_text', 'u_mask', 'u_height', 'u_glyphs', 'u_pal', 'u_lens'])
       this.uniforms[name] = gl.getUniformLocation(program, name);
   }
 
@@ -364,10 +411,8 @@ export class PillRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, MASK_W, MASK_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     const surface = document.createElement('canvas');
-    surface.width = MASK_W;
-    surface.height = MASK_H;
     const mask = surface.getContext('2d', { willReadFrequently: false });
     if (!mask) return null;
     return new PillRenderer(gl, program, texture, mask);
@@ -375,8 +420,13 @@ export class PillRenderer {
 
   private font() {
     const ctx = this.mask;
-    ctx.font = FONT;
-    (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${TRACKING}px`;
+    ctx.font = `450 ${FONT_SIZE * this.density}px ${FONT}`;
+    (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${TRACKING * this.density}px`;
+  }
+
+  /** End of the line in the mask, on a whole texel. */
+  private end() {
+    return Math.round(END * this.density);
   }
 
   /** Sets the accent colour ('' or undefined for the original red). */
@@ -386,26 +436,53 @@ export class PillRenderer {
 
   /** Right-aligns the newest end of the line in the mask; returns (advance, removed) in points. */
   upload(text: string, prefix: string): [number, number] {
-    const ctx = this.mask;
-    ctx.clearRect(0, 0, MASK_W, MASK_H);
+    this.text = text;
     this.font();
-    const width = ctx.measureText(text).width;
-    const removed = prefix ? ctx.measureText(prefix).width : 0;
+    const width = Math.round(this.mask.measureText(text).width);
+    const removed = prefix ? Math.round(this.mask.measureText(prefix).width) : 0;
+    this.rasterize(width);
+    return [width / this.density, removed / this.density];
+  }
+
+  private rasterize(width: number) {
+    const ctx = this.mask;
+    const surface = ctx.canvas;
+    const w = Math.round(MASK_W * this.density);
+    const h = 2 * Math.round(MASK_H * this.density / 2);
+    if (surface.width !== w || surface.height !== h) {
+      surface.width = w;
+      surface.height = h;
+    } else ctx.clearRect(0, 0, w, h);
+    this.font();
     ctx.fillStyle = '#fff';
-    ctx.textBaseline = 'middle';
+    ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
-    ctx.fillText(text, Math.round(END * DENSITY - width), MASK_H / 2 + 1);
+    // Optical centre of the line, as the original, with the baseline between two pixel rows.
+    const baseline = 2 * Math.round((BASELINE * FONT_SIZE * this.density - this.odd) / 2) + this.odd;
+    ctx.fillText(this.text, this.end() - width, h / 2 + baseline);
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ctx.canvas);
-    return [Math.round(width) / DENSITY, Math.round(removed) / DENSITY];
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, surface);
+  }
+
+  /** Draws the glyphs again when the pill changes size or screen. */
+  private fit(pixelsPerPoint: number, height: number) {
+    const density = Math.min(Math.max(pixelsPerPoint, 0.5), 4) * OVERSAMPLE;
+    const odd = height % 2;
+    if (density === this.density && odd === this.odd) return;
+    this.density = density;
+    this.odd = odd;
+    if (!this.text) return;
+    this.font();
+    this.rasterize(Math.round(this.mask.measureText(this.text).width));
   }
 
   draw(frame: Frame, pixelsPerPoint: number) {
     const gl = this.gl;
     const canvas = gl.canvas as HTMLCanvasElement;
+    this.fit(pixelsPerPoint, canvas.height);
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -414,7 +491,8 @@ export class PillRenderer {
     gl.uniform4f(u.u_layout, canvas.width / 2, canvas.height / 2, pixelsPerPoint, frame.failed ? MIN_WIDTH : frame.width);
     gl.uniform4f(u.u_light, frame.level, frame.clock, frame.processing, frame.failed ? 1 : 0);
     gl.uniform4f(u.u_text, frame.advance, frame.pending, frame.rest, frame.reduce ? 1 : 0);
-    gl.uniform4f(u.u_mask, DENSITY, END, HEIGHT / 2, PADDING / 2);
+    gl.uniform4f(u.u_mask, this.density, this.end() / this.density, HEIGHT / 2, PADDING / 2);
+    gl.uniform4f(u.u_lens, LENS_K, LENS_FLAT, LENS_END, lensWidth(frame.advance));
     gl.uniform1f(u.u_height, canvas.height);
     gl.uniform3fv(u.u_pal, this.palette);
     gl.activeTexture(gl.TEXTURE0);
@@ -429,4 +507,19 @@ export class PillRenderer {
     gl.deleteProgram(this.program);
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
+}
+
+/**
+ * Sizes the canvas to whole screen pixels and moves it onto the pixel grid. Centred inside
+ * scaled boxes it lands on fractions of a pixel, and the browser blurs the text to fit.
+ */
+export function alignCanvas(canvas: HTMLCanvasElement, scale: number) {
+  const unit = window.devicePixelRatio * scale;
+  const style = canvas.style;
+  style.width = `${canvas.width / unit}px`;
+  style.height = `${canvas.height / unit}px`;
+  style.translate = 'none';
+  const box = canvas.getBoundingClientRect();
+  const nudge = (edge: number) => (Math.round(edge * window.devicePixelRatio) - edge * window.devicePixelRatio) / unit;
+  style.translate = `${nudge(box.left)}px ${nudge(box.top)}px`;
 }
