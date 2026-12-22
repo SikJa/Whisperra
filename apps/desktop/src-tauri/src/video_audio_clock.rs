@@ -1,12 +1,23 @@
 //! Timestamp video audio from the device clock, not callback scheduling.
 use std::time::{Duration, Instant};
 
+/// Stream settings for the microphone and the system audio. By default CPAL asks WASAPI for its
+/// smallest buffer (22 ms): on a busy PC the capture thread arrives late, the buffer overflows
+/// and Windows discards about 8 ms each time, which is heard as choppy speech. A 200 ms buffer
+/// absorbs those delays; packets still arrive every 10 ms, so it adds no latency.
+pub fn capture_config(config: &cpal::SupportedStreamConfig) -> cpal::StreamConfig {
+    let mut settings: cpal::StreamConfig = config.clone().into();
+    if cfg!(windows) { settings.buffer_size = cpal::BufferSize::Fixed(settings.sample_rate.0 / 5); }
+    settings
+}
+
 #[cfg(windows)]
 #[derive(Default)]
-pub struct CaptureClock { anchor: Option<(cpal::StreamInstant, Instant)>, previous:Option<Instant> }
+pub struct CaptureClock { anchor: Option<(cpal::StreamInstant, Instant)>, previous:Option<Instant>, boosted:std::sync::atomic::AtomicBool }
 #[cfg(windows)]
 impl CaptureClock {
     pub fn end(&mut self, info: &cpal::InputCallbackInfo, samples: usize, rate: u32, channels: u16) -> Instant {
+        crate::audio::boost_cpal_callback_thread(&self.boosted);
         let stamp = info.timestamp();
         let now = Instant::now();
         let duration=Duration::from_secs_f64(samples as f64 / channels as f64 / rate as f64);
@@ -41,6 +52,15 @@ pub fn span(end_frames: u64, samples: usize, channels: u16, written: u64, rate: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn capture_buffer_absorbs_a_late_thread() {
+        for rate in [16000, 44100, 48000, 96000] {
+            let config = cpal::SupportedStreamConfig::new(2, cpal::SampleRate(rate), cpal::SupportedBufferSize::Unknown, cpal::SampleFormat::F32);
+            let cpal::BufferSize::Fixed(frames) = capture_config(&config).buffer_size else { panic!("fixed buffer expected") };
+            assert_eq!(frames * 1000 / rate, 200);
+        }
+    }
     #[test]
     fn irregular_delivery_preserves_every_sample_and_channel() {
         for rate in [22050, 44100, 48000, 96000] {

@@ -28,7 +28,7 @@ impl Audio {
         let host=cpal::default_host();
         let device=if system{host.default_output_device()}else{host.default_input_device()}.ok_or("No hay dispositivo de audio disponible")?;
         let config=if system{device.default_output_config()}else{device.default_input_config()}.map_err(|e|e.to_string())?;
-        let cfg:cpal::StreamConfig=config.clone().into();
+        let cfg=crate::video_audio_clock::capture_config(&config);
         if cfg.channels==0||cfg.channels>8||cfg.sample_rate.0>192000{return Err("Formato de audio no admitido para la repetición".into());}
         let history=Arc::new(Mutex::new(History{blocks:VecDeque::new(),error:String::new()}));
         let samples=history.clone();let errors=history.clone();let keep=Duration::from_secs(seconds as u64+4);

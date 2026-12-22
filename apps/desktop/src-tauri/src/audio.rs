@@ -212,7 +212,7 @@ impl Recorder {
 // capture callback thread at normal priority and vulnerable to CPU stalls.
 #[cfg(target_os = "windows")]
 #[inline]
-fn boost_cpal_callback_thread(boosted: &AtomicBool) {
+pub(crate) fn boost_cpal_callback_thread(boosted: &AtomicBool) {
     if !boosted.load(Ordering::Relaxed) && !boosted.swap(true, Ordering::Relaxed) {
         unsafe {
             use windows::Win32::System::Threading::{
@@ -348,7 +348,7 @@ fn open_capture_with_device(
     let error = move |e: cpal::StreamError| {
         err.fail(format!("El microfono interrumpio la captura: {e}"));
     };
-    let cfg: cpal::StreamConfig = config.clone().into();
+    let cfg = crate::video_audio_clock::capture_config(&config);
     let boosted = AtomicBool::new(false);
     // Open and start the microphone stream before touching disk so the user's
     // first syllable buffers in memory while session.json is created.

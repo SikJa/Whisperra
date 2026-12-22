@@ -2671,7 +2671,7 @@ impl AudioTrack {
                 *err = e.to_string();
             }
         };
-        let cfg: cpal::StreamConfig = config.clone().into();
+        let cfg = crate::video_audio_clock::capture_config(&config);
         let mut clock = crate::video_audio_clock::CaptureClock::default();
         // CPAL's WASAPI backend enables loopback when an output device is opened as input.
         let stream = match config.sample_format() {
