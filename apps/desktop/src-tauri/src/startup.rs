@@ -238,6 +238,20 @@ mod platform {
         access(true, None, true)
     }
 
+    fn first_run(marker: &Path, version: &str) -> bool {
+        std::fs::read_to_string(marker).map_or(true, |seen| seen.trim() != version)
+    }
+    /// An update replaces the executable in place and leaves its shortcuts untouched, so
+    /// Explorer can keep showing the icon it cached from the previous version.
+    pub fn refresh_shell_icons(marker: &Path, version: &str) {
+        if !first_run(marker, version) {
+            return;
+        }
+        use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+        let _ = std::fs::write(marker, version);
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -272,6 +286,15 @@ mod platform {
             }
         }
         const EXPECTED: &str = r#""C:\New Folder\Whispera.exe" --autostart"#;
+        #[test]
+        fn shell_icons_refresh_once_per_version() {
+            let marker = std::env::temp_dir().join(format!("whispera-icon-{}", uuid::Uuid::new_v4()));
+            assert!(first_run(&marker, "0.2.51"));
+            std::fs::write(&marker, "0.2.51").unwrap();
+            assert!(!first_run(&marker, "0.2.51"));
+            assert!(first_run(&marker, "0.2.52"));
+            std::fs::remove_file(&marker).unwrap();
+        }
         #[test]
         fn stale_enabled_path_is_repaired_and_idempotent() {
             let mut r = Memory {

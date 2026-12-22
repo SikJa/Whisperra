@@ -1106,6 +1106,23 @@ fn park_recorder_webview(window: &tauri::WebviewWindow, generation: u64, suspend
     });
 }
 
+/// Settings minimized: neither WebView2 nor wry stops rendering on their own, so previews and
+/// animations kept the GPU and renderer processes busy for a window nobody sees. Only hidden,
+/// not suspended: work in progress keeps running and restoring is immediate.
+fn main_minimized(window: &tauri::Window, minimized: bool) {
+    static MINIMIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if MINIMIZED.swap(minimized, Ordering::SeqCst) == minimized { return; }
+    let Some(webview) = window.app_handle().get_webview_window("main") else { return };
+    if !minimized {
+        set_webview_visible(&webview, true);
+        return;
+    }
+    #[cfg(windows)]
+    let _ = webview.with_webview(|webview| unsafe {
+        let _ = webview.controller().SetIsVisible(false);
+    });
+}
+
 /// Tells WebView2 itself whether the window is visible so `document.hidden`
 /// becomes reliable, Chromium stops compositing, and hidden windows trim RAM.
 pub(crate) fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
@@ -1462,10 +1479,14 @@ fn main() {
                 lossless_upload::configure(binary);
             }
             let startup_app=app.handle().clone();
+            #[cfg(windows)]
+            let icon_marker=dir.join("icon-version.txt");
             tauri::async_runtime::spawn_blocking(move || {
                 if let Err(error)=startup::reconcile() {
                     let _=startup_app.state::<Store>().event(&format!("Inicio automático: {error}"));
                 }
+                #[cfg(windows)]
+                startup::refresh_shell_icons(&icon_marker,env!("CARGO_PKG_VERSION"));
             });
             app.manage(library::Library::default());
             library::start(app.handle());
@@ -1729,6 +1750,7 @@ fn main() {
                     tauri::WindowEvent::CloseRequested { .. } => remember_settings_geometry(window),
                     // Settings is destroyed on close: once its WebView is gone, trim caches.
                     tauri::WindowEvent::Destroyed => schedule_working_set_trim(window.app_handle().clone()),
+                    tauri::WindowEvent::Resized(_) => main_minimized(window, window.is_minimized().unwrap_or(false)),
                     _ => {}
                 }
             }
