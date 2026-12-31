@@ -7,7 +7,7 @@
 <h1 align="center">Whisperra</h1>
 
 <p align="center">
-  Dictado por voz para Windows y macOS (beta). Pulsás un atajo, hablás y el texto se pega donde estás escribiendo.<br/>
+  Dictado por voz para Windows, Linux y macOS (beta). Pulsás un atajo, hablás y el texto se pega donde estás escribiendo.<br/>
   Con modelos locales en tu PC, con tu propia clave en la nube o con tu suscripción de Claude o ChatGPT.
 </p>
 
@@ -15,6 +15,7 @@
   <a href="https://github.com/SikJa/Whisperra/releases/latest/download/Whispera-setup.exe"><img src="docs/assets/download-windows-es.svg" height="56" alt="Descargar para Windows" /></a>
 </p>
 <p align="center">
+  <a href="https://github.com/SikJa/Whisperra/releases/latest/download/Whispera-linux-amd64.deb"><img src="docs/assets/download-linux-es.svg" height="48" alt="Descargar para Linux (.deb)" /></a>
   <a href="https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.dmg"><img src="docs/assets/download-mac-arm-es.svg" height="48" alt="Descargar para macOS con Apple Silicon (beta)" /></a>
   <a href="https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.dmg"><img src="docs/assets/download-mac-intel-es.svg" height="48" alt="Descargar para macOS con Intel (beta)" /></a>
 </p>
@@ -88,7 +89,7 @@
 | Windows 10 y 11 · x64 | [Instalador `.exe`](https://github.com/SikJa/Whisperra/releases/latest/download/Whispera-setup.exe) | No incluida | Estable, se actualiza desde la app |
 | macOS 13+ · Apple Silicon | [`.dmg`](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.dmg) | [`.app.zip`](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.app.zip) | Beta 6 |
 | macOS 13+ · Intel | [`.dmg`](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.dmg) | [`.app.zip`](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.app.zip) | Beta 6 |
-| Linux · x64 (Ubuntu 24.04) | [Compilar el `.deb`](docs/LINUX.md) | No incluida | Preliminar |
+| Linux · x64 (Ubuntu 24.04) | [Paquete `.deb`](https://github.com/SikJa/Whisperra/releases/latest/download/Whispera-linux-amd64.deb) ([guía](docs/LINUX.md)) | No incluida | Disponible |
 
 Todas las versiones están en [Releases](https://github.com/SikJa/Whisperra/releases). Si ya
 tenés la app instalada en Windows, la actualización aparece en **Configuración →

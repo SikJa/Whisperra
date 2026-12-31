@@ -1,11 +1,13 @@
-# Whispera en Linux (preliminar)
+# Whispera en Linux
 
-Probado en Ubuntu 24.04 con GNOME 46, x64. Otras distribuciones y escritorios no están probados.
+Probado en Ubuntu 24.04 con GNOME 46, x64. Otras distribuciones y escritorios pueden variar.
 
 ## Instalar
 
+Descargá el paquete [Whispera-linux-amd64.deb](https://github.com/SikJa/Whisperra/releases/latest/download/Whispera-linux-amd64.deb) desde la última release e instalalo con `apt`:
+
 ```bash
-sudo apt install ./Whispera_0.3.0-beta.6_amd64.deb
+sudo apt install ./Whispera-linux-amd64.deb
 ```
 
 `apt` instala las dependencias (FFmpeg, Vulkan, PulseAudio utils). Para dictar sin conexión,

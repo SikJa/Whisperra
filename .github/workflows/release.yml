@@ -17,6 +17,9 @@ jobs:
     if: ${{ !contains(github.event.head_commit.message, '[publish macos]') }}
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      skip: ${{ steps.version.outputs.skip }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,3 +100,98 @@ jobs:
             apps/desktop/src-tauri/target/release/runtime-verification.json
           if-no-files-found: error
           retention-days: 7
+
+  linux-deb:
+    if: ${{ !contains(github.event.head_commit.message, '[publish macos]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Instalar dependencias de Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            cmake \
+            libclang-dev \
+            libasound2-dev \
+            libvulkan-dev \
+            spirv-headers \
+            glslc \
+            glslang-tools \
+            ffmpeg \
+            pulseaudio-utils \
+            libglib2.0-bin \
+            xdg-utils \
+            libx11-dev \
+            libxfixes-dev \
+            libxtst-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: linux-x64
+          cache-on-failure: true
+      - name: Instalar dependencias frontend
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Instalar dependencias de biblioteca
+        working-directory: apps/desktop/vendor/edge-drop
+        run: npm ci --ignore-scripts
+      - name: Compilar frontend
+        working-directory: apps/desktop
+        run: npm run build
+      - name: Pruebas nativas Linux
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --release --locked -- --test-threads=1
+      - name: Compilar paquete Debian (.deb)
+        working-directory: apps/desktop
+        run: npm run tauri build -- --bundles deb --ci
+      - name: Preparar archivo de descarga directa
+        working-directory: apps/desktop/src-tauri/target/release/bundle/deb
+        run: |
+          deb="$(ls -1 *.deb | head -n 1)"
+          cp "$deb" Whispera-linux-amd64.deb
+          sha256sum Whispera-linux-amd64.deb > Whispera-linux-amd64.deb.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whispera-linux-release-deb
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/deb/Whispera-linux-amd64.deb
+            apps/desktop/src-tauri/target/release/bundle/deb/Whispera-linux-amd64.deb.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-linux:
+    needs: [release, linux-deb]
+    if: needs.release.outputs.skip != 'true' && needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: whispera-linux-release-deb
+          path: .local/linux-deb
+      - name: Adjuntar .deb de Linux a la release publicada
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.release.outputs.version }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          gh release upload "$TAG" .local/linux-deb/Whispera-linux-amd64.deb .local/linux-deb/Whispera-linux-amd64.deb.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Whispera $VERSION - Windows y Linux"
