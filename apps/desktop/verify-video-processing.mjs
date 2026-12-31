@@ -38,8 +38,9 @@ try{
  assert.equal(await page.locator('[data-processing] .wh-video-play').count(),0);
  assert.equal(await page.locator('[data-processing] [title="Copiar"]').count(),0);
  const grid=page.locator('[data-slot="grid-reveal"] canvas');
- const first=await grid.evaluate(c=>c.toDataURL());await page.waitForTimeout(550);
- const second=await grid.evaluate(c=>c.toDataURL());assert.notEqual(first,second,'Grid Reveal must animate actual canvas pixels');
+ const first=await grid.evaluate(c=>c.toDataURL());
+ const second=await page.waitForFunction(prev=>{const c=document.querySelector('[data-slot="grid-reveal"] canvas');const next=c?.toDataURL();return next&&next!==prev?next:false;},first,{timeout:3000}).then(h=>h.jsonValue());
+ assert.notEqual(first,second,'Grid Reveal must animate actual canvas pixels');
  await page.screenshot({path:resolve('../../.local/processing-video-headless.png')});
  await page.locator('[data-processing] .wh-processing-meta').click();
  assert.ok(!await page.evaluate(()=>window.qa.calls.some(c=>['copy','paste'].includes(c.args.action))),'Processing card cannot paste an incomplete MP4');
