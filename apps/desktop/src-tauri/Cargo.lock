@@ -5023,6 +5023,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyasr"
+version = "0.1.0"
+
+[[package]]
 name = "tinystr"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5888,6 +5892,7 @@ dependencies = [
  "dotenvy",
  "drag",
  "flacenc",
+ "flate2",
  "futures-util",
  "hound",
  "image",
@@ -5908,6 +5913,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tinyasr",
  "tokio",
  "tokio-tungstenite",
  "transcribe-cpp",

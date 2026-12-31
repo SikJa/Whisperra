@@ -194,7 +194,9 @@ export function LocalEngine({
       onError(String(e));
     }
   };
-  const ready = status?.models.find(m => m.id === selected)?.installed ?? false;
+  const selectedModel = status?.models.find(m => m.id === selected);
+  const ready = selectedModel?.installed ?? false;
+  const isTinyAsr = selectedModel?.architecture === "tinyasr";
   useEffect(() => { onReady?.(ready); }, [ready]);
 
   // Sliding pill measurement (transitions.dev #16: snap on mount & resize, tween on click)
@@ -259,8 +261,10 @@ export function LocalEngine({
           <>
             <span className="local-hint">
               {status?.loaded && status.loaded === selected
-                ? `Activo en ${status.device}. Libera RAM tras 10 min en reposo.`
-                : "Privado y sin internet. Usa Vulkan si hay placa de video."}
+                ? `Activo en ${status.device}. Libera RAM al quedar en reposo.`
+                : isTinyAsr
+                  ? "Privado y sin internet. Corre directo en CPU (~80 MB RAM), sin placa de video."
+                  : "Privado y sin internet. Usa Vulkan si hay placa de video."}
             </span>
             {!status?.loaded && loading && ready ? (
               <span className="swift-status"><LoaderCircle size={12} className="update-spinner" />Cargando…</span>

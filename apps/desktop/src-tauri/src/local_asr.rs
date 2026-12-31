@@ -6,6 +6,8 @@ use crate::{
     local_models_custom::{self, CustomModelEntry, HfFoundModel},
     storage::{Rule, Settings},
 };
+#[path = "tinyasr_engine.rs"]
+mod tinyasr_engine;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -49,6 +51,7 @@ const PARAKEET_V3_LANGS: &[&str] = &[
     "es", "en", "pt", "fr", "de", "it", "nl", "pl", "ru", "uk", "ro", "cs", "sk", "bg", "hr",
     "da", "et", "fi", "el", "hu", "lv", "lt", "mt", "sl", "sv",
 ];
+const TINYASR_ES_EN_LANGS: &[&str] = &["en", "es", "it", "pt"];
 const COHERE_LANGS: &[&str] = &[
     "es", "en", "pt", "fr", "de", "it", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko",
 ];
@@ -78,6 +81,22 @@ pub const MODELS: &[Spec] = &[
         supports_vocabulary: false,
         supports_streaming: false,
         languages: PARAKEET_V3_LANGS,
+    },
+    Spec {
+        id: tinyasr_engine::PACK_EN_ES_IT_PT_ID,
+        name: "TinyASR (ES/EN/IT/PT)",
+        description: "Ultraliviano en CPU (35 MB, ~80 MB RAM, sin GPU). Texto en vivo, diccionario nativo y autodetección de idioma.",
+        architecture: "tinyasr",
+        file: tinyasr_engine::ASSET_EN_ES_IT_PT.file,
+        repository: tinyasr_engine::TINYASR_REPO,
+        revision: tinyasr_engine::TINYASR_REV,
+        bytes: tinyasr_engine::ASSET_EN_ES_IT_PT.raw_bytes,
+        sha256: tinyasr_engine::ASSET_EN_ES_IT_PT.raw_sha256,
+        language_hint: true,
+        locale_hint: false,
+        supports_vocabulary: true,
+        supports_streaming: true,
+        languages: TINYASR_ES_EN_LANGS,
     },
     Spec {
         id: "whisper-turbo",
@@ -379,6 +398,15 @@ pub struct Status {
     loading: bool,
 }
 
+enum LoadedBackend {
+    TranscribeCpp {
+        // Drop the session before the model handle.
+        session: Session,
+        _model: Model,
+    },
+    TinyAsr(tinyasr_engine::LoadedTinyAsr),
+}
+
 struct LoadedModel {
     id: String,
     /// File the model was loaded from; a `models_dir` change can resolve the same id elsewhere.
@@ -391,9 +419,7 @@ struct LoadedModel {
     supports_streaming: bool,
     is_gpu: bool,
     device_key: Option<String>,
-    // Drop the session before the model handle.
-    session: Session,
-    _model: Model,
+    backend: LoadedBackend,
     device: String,
     max_audio_ms: i64,
 }
@@ -745,7 +771,13 @@ fn existing_spec_path(spec: &Spec) -> Option<PathBuf> {
 // The download is verified before the rename, so a file at its final path with
 // the pinned size is a complete, checked model.
 pub fn installed(spec: &Spec) -> bool {
-    existing_spec_path(spec).is_some()
+    let Some(path) = existing_spec_path(spec) else {
+        return false;
+    };
+    if spec.architecture == "tinyasr" {
+        return tinyasr_engine::companions_ready(&path, default_models_dir().ok().as_deref());
+    }
+    true
 }
 
 pub fn is_installed(id: &str) -> bool {
@@ -766,12 +798,17 @@ pub fn model_name(id: &str) -> String {
 
 fn resolve_installed_model(id: &str) -> Result<ResolvedModel, String> {
     if let Some(s) = spec(id) {
-        let path = existing_spec_path(s).ok_or_else(|| {
-            format!(
-                "Instalá el modelo local {} en Configuración › Transcripción",
-                s.name
-            )
-        })?;
+        let path = existing_spec_path(s)
+            .filter(|p| {
+                s.architecture != "tinyasr"
+                    || tinyasr_engine::companions_ready(p, default_models_dir().ok().as_deref())
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Instalá el modelo local {} en Configuración › Transcripción",
+                    s.name
+                )
+            })?;
         return Ok(ResolvedModel {
             id: s.id.to_owned(),
             architecture: s.architecture.to_owned(),
@@ -865,6 +902,15 @@ pub fn status() -> Status {
 
 pub async fn install(id: String) -> Result<(), String> {
     let spec = spec(&id).ok_or("Modelo local desconocido")?;
+    let total = if spec.architecture == "tinyasr" {
+        models_dir()
+            .ok()
+            .and_then(|dir| tinyasr_engine::pending_download_bytes(spec.id, &dir))
+            .filter(|&b| b > 0)
+            .unwrap_or(spec.bytes)
+    } else {
+        spec.bytes
+    };
     {
         let mut state = install_state();
         if matches!(state.phase.as_str(), "downloading" | "verifying") {
@@ -873,12 +919,25 @@ pub async fn install(id: String) -> Result<(), String> {
         *state = Install {
             phase: "downloading".into(),
             model: id.clone(),
-            total: spec.bytes,
+            total,
             ..Default::default()
         };
     }
     CANCEL.store(false, Ordering::SeqCst);
     let result = match models_dir() {
+        Ok(dir) if spec.architecture == "tinyasr" => {
+            tinyasr_engine::download_pack(
+                spec.id,
+                &dir,
+                &|| CANCEL.load(Ordering::SeqCst),
+                &|downloaded, phase| {
+                    let mut st = install_state();
+                    st.downloaded = downloaded;
+                    st.phase = phase.to_owned();
+                },
+            )
+            .await
+        }
         Ok(dir) => download(spec, &dir, true).await,
         Err(e) => Err(e),
     };
@@ -928,6 +987,9 @@ pub fn remove(id: &str) -> Result<(), String> {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("No se pudo borrar el modelo: {e}")),
+        }
+        if spec.architecture == "tinyasr" {
+            tinyasr_engine::cleanup_companions_if_unused(&dir);
         }
     }
     Ok(())
@@ -1268,6 +1330,33 @@ pub fn prepare(id: &str) -> Result<(), String> {
     }
     LOADING.store(true, Ordering::SeqCst);
     let _loading = Loading;
+    if resolved.architecture == "tinyasr" {
+        let tiny = tinyasr_engine::LoadedTinyAsr::load(
+            &resolved.path,
+            default_models_dir().ok().as_deref(),
+            tinyasr_engine::tinyasr_threads(),
+        )?;
+        let device = tiny.device.clone();
+        let languages = tiny.languages();
+        *current = Some(LoadedModel {
+            id: resolved.id,
+            path: resolved.path,
+            languages,
+            architecture: "tinyasr".into(),
+            supports_vocabulary: true,
+            supports_context_prompt: false,
+            supports_streaming: true,
+            is_gpu: false,
+            device_key: None,
+            backend: LoadedBackend::TinyAsr(tiny),
+            device,
+            max_audio_ms: 0,
+        });
+        publish_loaded(&current);
+        touch_last_used();
+        ensure_idle_reaper();
+        return Ok(());
+    }
     let model = load_best_model(&resolved.path)?;
     let device = describe_device(&model);
     let arch = {
@@ -1322,8 +1411,10 @@ pub fn prepare(id: &str) -> Result<(), String> {
         supports_streaming,
         is_gpu,
         device_key,
-        session,
-        _model: model,
+        backend: LoadedBackend::TranscribeCpp {
+            session,
+            _model: model,
+        },
         device,
         max_audio_ms,
     });
@@ -1502,6 +1593,45 @@ pub fn transcribe_bytes(
     if pcm.len() < 1_600 {
         return Ok(String::new());
     }
+    if resolved.architecture == "tinyasr" {
+        prepare(&resolved.id)?;
+        let (models, lid) = {
+            let current = loaded();
+            let entry = current.as_ref().ok_or("El modelo local no está cargado")?;
+            let LoadedBackend::TinyAsr(ref tiny) = entry.backend else {
+                return Err("El modelo local cargado no coincide con TinyASR".into());
+            };
+            let needs_lid = tinyasr_engine::match_supported_lang(
+                &settings.language,
+                &tiny.models.langs(),
+            )
+            .is_none();
+            let lid = if needs_lid { tiny.lid() } else { None };
+            (Arc::clone(&tiny.models), lid)
+        };
+        crate::trace::mark("local: modelo listo");
+        let vocab = dictionary_vocabulary(rules);
+        let raw = tinyasr_engine::transcribe_pcm(
+            &models,
+            lid.as_deref(),
+            &pcm,
+            &settings.language,
+            &vocab,
+        )?;
+        touch_last_used();
+        if unload_after_use(
+            settings.low_memory_mode || LOW_MEMORY_MODE.load(Ordering::SeqCst),
+            crate::memory_guard::available_mb(),
+        ) {
+            schedule_unload_after_use();
+        }
+        let joined = crate::local_cleanup::clean_transcript(
+            &raw,
+            &vocab,
+            settings.spoken_formatting,
+        );
+        return Ok(joined);
+    }
     let speech = speech_in(&pcm);
     crate::trace::mark("local: voz detectada");
     if speech == Some(false) {
@@ -1552,18 +1682,23 @@ pub fn transcribe_bytes(
     let mut texts = vec![];
     for range in ranges {
         let part = &pcm[range];
-        let result = match entry.session.run(part, &options) {
-            Ok(result) => Ok(result),
-            // A dictionary term the model refuses must not cost the dictation.
-            Err(_) if !options.vocabulary.is_empty() || options.prompt.is_some() => {
-                let plain = RunOptions {
-                    vocabulary: Vec::new(),
-                    prompt: None,
-                    ..options.clone()
-                };
-                entry.session.run(part, &plain)
+        let result = {
+            let LoadedBackend::TranscribeCpp { ref mut session, .. } = entry.backend else {
+                return Err("Backend local inesperado".into());
+            };
+            match session.run(part, &options) {
+                Ok(result) => Ok(result),
+                // A dictionary term the model refuses must not cost the dictation.
+                Err(_) if !options.vocabulary.is_empty() || options.prompt.is_some() => {
+                    let plain = RunOptions {
+                        vocabulary: Vec::new(),
+                        prompt: None,
+                        ..options.clone()
+                    };
+                    session.run(part, &plain)
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
         };
         let text = match result {
             Ok(r) => r.text,
@@ -1731,6 +1866,49 @@ fn run_live_stream(
     let resolved = resolve_installed_model(&settings.local_model).ok()?;
     prepare(&resolved.id).ok()?;
 
+    if resolved.architecture == "tinyasr" {
+        let (models, lid) = {
+            let current = loaded();
+            let entry = current.as_ref()?;
+            if entry.id != resolved.id {
+                return None;
+            }
+            let LoadedBackend::TinyAsr(ref tiny) = entry.backend else {
+                return None;
+            };
+            let needs_lid = tinyasr_engine::match_supported_lang(
+                &settings.language,
+                &tiny.models.langs(),
+            )
+            .is_none();
+            let lid = if needs_lid { tiny.lid() } else { None };
+            (Arc::clone(&tiny.models), lid)
+        };
+        let vocab = dictionary_vocabulary(&rules);
+        let low_memory = settings.low_memory_mode;
+        let out = tinyasr_engine::run_live_stream(
+            models,
+            lid,
+            session_dir,
+            settings,
+            rules,
+            vocab,
+            stop,
+            cancel,
+            ORPHAN_GRACE,
+            on_partial,
+            still_active,
+        );
+        touch_last_used();
+        if unload_after_use(
+            low_memory || LOW_MEMORY_MODE.load(Ordering::SeqCst),
+            crate::memory_guard::available_mb(),
+        ) {
+            schedule_unload_after_use();
+        }
+        return out;
+    }
+
     // Wait briefly for `session.json` and `audio.pcm` to appear.
     let manifest_path = session_dir.join("session.json");
     let pcm_path = session_dir.join("audio.pcm");
@@ -1771,9 +1949,14 @@ fn run_live_stream(
         entry.supports_context_prompt,
         &rules,
     );
-    let mut stream = match entry.session.stream(&options, &StreamOptions::default()) {
-        Ok(s) => s,
-        Err(_) => return None,
+    let mut stream = {
+        let LoadedBackend::TranscribeCpp { ref mut session, .. } = entry.backend else {
+            return None;
+        };
+        match session.stream(&options, &StreamOptions::default()) {
+            Ok(s) => s,
+            Err(_) => return None,
+        }
     };
 
     let mut offset = 0u64;

@@ -5,6 +5,8 @@
 - transcribe.cpp and its Rust bindings `transcribe-cpp` 0.6.0 (Handy Computer), with ggml: MIT.
   https://github.com/handy-computer/transcribe.cpp . Linked statically; Vulkan backend on Windows, Metal on macOS,
   CPU as the fallback.
+- TinyASR (`apps/desktop/src-tauri/vendor/tinyasr`, commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`): Apache-2.0.
+  https://github.com/dkaraush/tinyasr . License retained in `apps/desktop/src-tauri/vendor/tinyasr/LICENSE`.
 - Vulkan loader (`vulkan-1.dll`, provided by the graphics driver; import library from the LunarG Vulkan SDK): Apache-2.0.
 - Models are not bundled; users download them from Hugging Face on demand (pinned revision, SHA-256 checked).
   Each model keeps its own license, as stated on its model card:
@@ -19,6 +21,8 @@
   - Granite Speech 5.0 470M TurboCTC (IBM Granite), Apache-2.0. GGUF conversion by a third party, not an official IBM
     release: `17slever17/granite-speech-5.0-470m-turboctc-multilingual-GGUF`.
   - Silero VAD v6.2 (Silero Team), MIT. GGUF: `handy-computer/silero-vad-v6.2-gguf`.
+  - TinyASR model packs (`en-es-it-pt.tzf`, `silero_vad.onnx`, `tinylid.bin`, `tinypar.tpar`), Apache-2.0:
+    `TelegramMessenger/TinyASR`.
   - Models the user imports or picks from the Hugging Face cache are the user's responsibility.
 - The speech pipeline (VAD thresholds, release tail, minimum padding), the GPU health ledger, pause-aware chunking,
   deterministic transcript cleanup and two-tier retention follow Hex by Anomaly (https://github.com/anomalyco/hex), MIT.
