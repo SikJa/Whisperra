@@ -12,11 +12,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SikJa/Whispera/releases/latest/download/Whispera-setup.exe"><img src="docs/assets/download-windows-en.svg" height="56" alt="Download for Windows" /></a>
+  <a href="https://github.com/SikJa/Whisperra/releases/latest/download/Whispera-setup.exe"><img src="docs/assets/download-windows-en.svg" height="56" alt="Download for Windows" /></a>
 </p>
 <p align="center">
-  <a href="https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.dmg"><img src="docs/assets/download-mac-arm-en.svg" height="48" alt="Download for macOS on Apple Silicon (beta)" /></a>
-  <a href="https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.dmg"><img src="docs/assets/download-mac-intel-en.svg" height="48" alt="Download for macOS on Intel (beta)" /></a>
+  <a href="https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.dmg"><img src="docs/assets/download-mac-arm-en.svg" height="48" alt="Download for macOS on Apple Silicon (beta)" /></a>
+  <a href="https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.dmg"><img src="docs/assets/download-mac-intel-en.svg" height="48" alt="Download for macOS on Intel (beta)" /></a>
 </p>
 
 <p align="center">
@@ -46,8 +46,8 @@
 <p align="center"><sub>Claude · Codex · OpenAI · Groq · ElevenLabs · Deepgram · Parakeet · Nemotron · Qwen3-ASR · Cohere · Granite · Whisper</sub></p>
 
 > The app was called **Whispera** and is now **Whisperra**. For compatibility, the installer
-> (`Whispera-setup.exe`), the executable, the data folder and the repository still use the
-> previous name. Your settings, history and keys are kept.
+> (`Whispera-setup.exe`), the executable and the data folder still use the previous name.
+> Your settings, history and keys are kept.
 
 ## Screenshots
 
@@ -85,11 +85,12 @@ The screenshots show the Spanish interface and use sample data.
 
 | System | Download | No installer | Status |
 | --- | --- | --- | --- |
-| Windows 10 and 11 · x64 | [`.exe` installer](https://github.com/SikJa/Whispera/releases/latest/download/Whispera-setup.exe) | Not included | Stable, updates from the app |
-| macOS 13+ · Apple Silicon | [`.dmg`](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.dmg) | [`.app.zip`](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.app.zip) | Beta 6 |
-| macOS 13+ · Intel | [`.dmg`](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.dmg) | [`.app.zip`](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.app.zip) | Beta 6 |
+| Windows 10 and 11 · x64 | [`.exe` installer](https://github.com/SikJa/Whisperra/releases/latest/download/Whispera-setup.exe) | Not included | Stable, updates from the app |
+| macOS 13+ · Apple Silicon | [`.dmg`](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.dmg) | [`.app.zip`](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.app.zip) | Beta 6 |
+| macOS 13+ · Intel | [`.dmg`](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.dmg) | [`.app.zip`](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.app.zip) | Beta 6 |
+| Linux · x64 (Ubuntu 24.04) | [Build the `.deb`](docs/LINUX.md) (guide in Spanish) | Not included | Preliminary |
 
-Every version is on [Releases](https://github.com/SikJa/Whispera/releases). If the app is
+Every version is on [Releases](https://github.com/SikJa/Whisperra/releases). If the app is
 already installed on Windows, updates appear in **Settings → Updates** and in the tray menu.
 
 The macOS beta 6 uses a separate update channel and does not include the local engine or the
@@ -250,7 +251,7 @@ accepting files. [Screenshots and video guide (Spanish)](docs/SCREEN_RECORDING.m
 
 ## Install on Windows
 
-1. Download the [installer](https://github.com/SikJa/Whispera/releases/latest/download/Whispera-setup.exe).
+1. Download the [installer](https://github.com/SikJa/Whisperra/releases/latest/download/Whispera-setup.exe).
 2. Install for your user; no administrator rights needed.
 3. The first time, a four-step guide opens:
 

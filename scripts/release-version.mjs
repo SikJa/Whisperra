@@ -40,7 +40,7 @@ export function prepare(){
     console.log(`La versión ${base} usa el canal de prueba; no se publica como actualización estable.`);
     return;
   }
-  const repo=process.env.GITHUB_REPOSITORY||'SikJa/Whispera';
+  const repo=process.env.GITHUB_REPOSITORY||'SikJa/Whisperra';
   const sha=process.env.GITHUB_SHA||execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
   const lines=execFileSync('gh',['api',`repos/${repo}/releases`,'--paginate','--jq','.[] | {tag: .tag_name, prerelease, draft, body} | @json'],{encoding:'utf8'}).trim();
   // --jq compact JSON objects are one object per line.

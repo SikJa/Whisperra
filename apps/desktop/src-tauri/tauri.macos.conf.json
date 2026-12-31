@@ -18,7 +18,7 @@
   },
   "plugins": {
     "updater": {
-      "endpoints": ["https://github.com/SikJa/Whispera/releases/download/macos-preview/latest.json"]
+      "endpoints": ["https://github.com/SikJa/Whisperra/releases/download/macos-preview/latest.json"]
     }
   }
 }

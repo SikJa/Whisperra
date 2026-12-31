@@ -6,7 +6,7 @@ siguen usando `Whispera`: `Whispera-setup.exe` (enlace directo de descarga),
 
 ## Windows estable
 
-Cada push a `main` en `SikJa/Whispera` ejecuta «Publicar actualización»
+Cada push a `main` en `SikJa/Whisperra` ejecuta «Publicar actualización»
 (`.github/workflows/release.yml`), salvo los commits marcados `[publish macos]`:
 
 1. Calcula una versión estable mayor que las publicadas (`scripts/release-version.mjs`) y la

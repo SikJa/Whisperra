@@ -71,7 +71,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVBOUYyMzhFMENCOUQ0QjQKUldTMDFMa01qaU9mNm9URDZKOVNRTWFIS0dtdDhpaHA1NlIxbXRDM01nRE50VitlRkI0SmJNbHUK",
       "endpoints": [
-        "https://github.com/SikJa/Whispera/releases/latest/download/latest.json"
+        "https://github.com/SikJa/Whisperra/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "quiet"

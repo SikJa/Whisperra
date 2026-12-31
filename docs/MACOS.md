@@ -27,11 +27,11 @@ el foco y el arrastre funcionen en todas las aplicaciones reales.
 
 Current preview / Beta actual: **0.3.0-beta.6**.
 
-- [Apple Silicon DMG](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.dmg)
-- [Intel DMG](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.dmg)
-- [Apple Silicon app ZIP](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.app.zip)
-- [Intel app ZIP](https://github.com/SikJa/Whispera/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.app.zip)
-- [Release notes and checksums / Notas y checksums](https://github.com/SikJa/Whispera/releases/tag/v0.3.0-beta.6)
+- [Apple Silicon DMG](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.dmg)
+- [Intel DMG](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.dmg)
+- [Apple Silicon app ZIP](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_aarch64.app.zip)
+- [Intel app ZIP](https://github.com/SikJa/Whisperra/releases/download/v0.3.0-beta.6/Whispera_0.3.0-beta.6_x86_64.app.zip)
+- [Release notes and checksums / Notas y checksums](https://github.com/SikJa/Whisperra/releases/tag/v0.3.0-beta.6)
 
 The ZIP is the signed app bundle without a disk image. Extract it, move the app to
 Applications and launch it there. It does not bypass Gatekeeper and does not store
@@ -66,7 +66,7 @@ after an ad-hoc update.
 
 El aviso de Apple no se puede eliminar con la firma del actualizador. Son dos firmas
 distintas: los paquetes de actualizacion se verifican con la clave publica de
-SikJa/Whispera, pero no tienen identidad Developer ID ni notarizacion de Apple.
+SikJa/Whisperra, pero no tienen identidad Developer ID ni notarizacion de Apple.
 
 ## Feature Validation / Validacion
 
@@ -135,8 +135,8 @@ For the real-Mac test, follow the [beta 6 checklist](releases/0.3.0-beta.6.md).
 ### Beta 1 Historical Evidence / Evidencia Historica
 
 The packages for `0.3.0-beta.1` were built from
-[`fe105f7`](https://github.com/SikJa/Whispera/commit/fe105f7962686f7c60181c9c9313393e0c0d9ed2)
-in [CI run 38645459012](https://github.com/SikJa/Whispera/actions/runs/38645459012):
+[`fe105f7`](https://github.com/SikJa/Whisperra/commit/fe105f7962686f7c60181c9c9313393e0c0d9ed2)
+in [CI run 38645459012](https://github.com/SikJa/Whisperra/actions/runs/38645459012):
 
 - Apple Silicon and Intel: **139 native tests passed per architecture**, 5 ignored.
 - Both architectures passed headless WebKit UI fixtures, bundle/FFmpeg architecture

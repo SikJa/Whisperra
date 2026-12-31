@@ -6,7 +6,10 @@ import {basename, dirname, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {updateMessage} from './publish-release.mjs';
 
-const repo = 'SikJa/Whispera';
+const repo = 'SikJa/Whisperra';
+// Installed macOS previews <= 0.3.0-beta.6 only accept the pre-rename download prefix;
+// GitHub redirects it to SikJa/Whisperra.
+const downloadRepo = 'SikJa/Whispera';
 const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const readJSON = path => JSON.parse(readFileSync(path, 'utf8'));
 const gh = args => execFileSync(process.env.WHISPERA_GH || 'gh', args, {encoding: 'utf8'}).trim();
@@ -21,7 +24,7 @@ export function previewManifest(version, entries, notes) {
     assert.equal(entry.name, `Whispera_${version}_${entry.arch}.app.tar.gz`);
     assert.ok(entry.signature.trim().length > 30);
     platforms[`darwin-${entry.arch}`] = {signature: entry.signature.trim(),
-      url: `https://github.com/${repo}/releases/download/v${version}/${entry.name}`};
+      url: `https://github.com/${downloadRepo}/releases/download/v${version}/${entry.name}`};
   }
   return {version, notes:updateMessage(notes), pub_date: new Date().toISOString(), platforms};
 }

@@ -1,6 +1,6 @@
 # Actualizaciones de Whisperra
 
-La app (antes Whispera) consulta una sola fuente: las releases de SikJa/Whispera, verificadas con nuestra clave
+La app (antes Whispera) consulta una sola fuente: las releases de SikJa/Whisperra, verificadas con nuestra clave
 de firma. La consulta de publicaciones de Whispera-K se retiró: ya no aparece en
 Configuración ni consulta GitHub en segundo plano.
 
@@ -14,7 +14,7 @@ No instala durante dictado, transcripción, captura abierta o video. Comprueba d
 
 ## Publicar cambios
 
-1. Hacer commit y push a `main` en `SikJa/Whispera`.
+1. Hacer commit y push a `main` en `SikJa/Whisperra`.
 2. «Publicar actualización» calcula una versión estable mayor que las publicadas, sincroniza Cargo y la configuración del build, y ejecuta pruebas.
 3. Compila y firma con el secreto cifrado `TAURI_SIGNING_PRIVATE_KEY`.
 4. Sube instalador, firma, checksum y `latest.json` a una release provisional. Verifica tamaños y hashes confirmados por GitHub antes de anunciarla como última versión.
