@@ -3,7 +3,7 @@
 ## Local transcription / Transcripción local
 
 - transcribe.cpp and its Rust bindings `transcribe-cpp` 0.6.0 (Handy Computer), with ggml: MIT.
-  https://github.com/handy-computer/transcribe.cpp . Linked statically; Vulkan backend on Windows, Metal on macOS,
+  https://github.com/handy-computer/transcribe.cpp . Linked statically; Vulkan backend on Windows and Linux, Metal on macOS,
   CPU as the fallback.
 - TinyASR (`apps/desktop/src-tauri/vendor/tinyasr`, commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`): Apache-2.0.
   https://github.com/dkaraush/tinyasr . License retained in `apps/desktop/src-tauri/vendor/tinyasr/LICENSE`.

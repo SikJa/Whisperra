@@ -6,7 +6,7 @@ import {listenCapture as listen} from './capture-events';
 import {showWhenReady} from './screen-ready';
 import CaptureFrame from './CaptureFrame';
 import EditableCaptureFrame,{type CaptureContext} from './EditableCaptureFrame';
-import {commandKey,isMac} from './platform';
+import {commandKey,isMac,isWindows} from './platform';
 import MonitorPicker,{type MonitorInfo} from './MonitorPicker';
 import './screen-recorder.css';
 import {frozenImageType} from './frozen-image';
@@ -35,8 +35,8 @@ export function ScreenOverlay() {
         invoke<Appearance>('screen_appearance'),
         // Windows already renders ScreenFrozen below this transparent selector.
         // Native readiness waits for that layer before showing us. Avoid a second
-        // full-monitor transfer/decode; retain the existing macOS path unchanged.
-        mode==='image'&&isMac?invoke<ArrayBuffer>('screen_selection_image'):Promise.resolve(undefined),
+        // full-monitor transfer/decode; macOS and Linux draw it here.
+        mode==='image'&&!isWindows?invoke<ArrayBuffer>('screen_selection_image'):Promise.resolve(undefined),
       ]);
       if(!alive||id!==resetId)return;
       if(imageUrl)URL.revokeObjectURL(imageUrl);

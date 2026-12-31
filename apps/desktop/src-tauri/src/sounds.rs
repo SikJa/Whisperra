@@ -47,6 +47,10 @@ pub fn play(settings: &Settings, stop: bool) {
                 None,
                 SND_MEMORY | SND_SYNC | SND_NODEFAULT,
             );
+            #[cfg(target_os = "linux")]
+            if let Err(error) = play_wav(&data) {
+                eprintln!("Whispera: no se pudo reproducir el sonido: {error}");
+            }
             #[cfg(target_os = "macos")]
             {
                 unsafe extern "C" {
@@ -57,6 +61,20 @@ pub fn play(settings: &Settings, stop: bool) {
                 }
             }
         });
+}
+#[cfg(target_os = "linux")]
+fn play_wav(wav: &[u8]) -> Result<(), String> {
+    use std::{io::Write, process::{Command, Stdio}};
+    let mut reader = hound::WavReader::new(wav).map_err(|e| e.to_string())?;
+    let spec = reader.spec();
+    let samples = reader.samples::<i16>().collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    let mut player = Command::new("pacat")
+        .args(["--playback", "--raw", "--format=s16le", "--latency-msec=30", &format!("--rate={}", spec.sample_rate), &format!("--channels={}", spec.channels)])
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    if let Some(mut input) = player.stdin.take() {
+        let _ = input.write_all(&samples.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>());
+    }
+    player.wait().map(|_| ()).map_err(|e| e.to_string())
 }
 /// Decodes and scales each embedded WAV per volume step instead of on every dictation.
 fn cached_quiet_wav(data: &'static [u8], volume: f64) -> Result<std::sync::Arc<Vec<u8>>, String> {

@@ -325,7 +325,7 @@ mod tests {
                     let mut socket=socket.unwrap();socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
                     let mut request=[0;4096];let n=socket.read(&mut request).unwrap();
                     let manifest=String::from_utf8_lossy(&request[..n]).starts_with("GET /latest.json ");
-                    let target=format!("{}-{}",if cfg!(target_os="macos"){"darwin"}else{"windows"},std::env::consts::ARCH);
+                    let target=format!("{}-{}",if cfg!(target_os="macos"){"darwin"}else{std::env::consts::OS},std::env::consts::ARCH);
                     let mut bytes=if manifest {serde_json::to_vec(&serde_json::json!({"version":"9999.0.0","platforms":{target:{"url":format!("http://{address}/payload"),"signature":include_str!("../tests/updater/payload.txt.sig").trim()}}})).unwrap()}else{PAYLOAD.to_vec()};
                     if corrupt&&!manifest{bytes[0]^=1;}
                     write!(socket,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",bytes.len(),if manifest{"application/json"}else{"application/octet-stream"}).unwrap();

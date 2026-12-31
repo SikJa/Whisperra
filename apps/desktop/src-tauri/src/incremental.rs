@@ -467,7 +467,7 @@ mod tests {
         let manifest:serde_json::Value=serde_json::from_slice(&fs::read(fixtures.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["syntheticOnly"],true);
         crate::upload_tail::BENCHMARK_BYPASS.store(std::env::var("WHISPERA_THANKS_BASELINE").as_deref()==Ok("1"),Ordering::SeqCst);
-        crate::lossless_upload::configure(Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows){"../node_modules/ffmpeg-static/ffmpeg.exe"}else{"../node_modules/ffmpeg-static/ffmpeg"}));
+        crate::lossless_upload::configure(crate::screen::test_ffmpeg());
         let mut report=vec![];
         for file in ["boundary65.wav","boundary65-quiet.wav"] {
             let mut wave=hound::WavReader::open(fixtures.join(file)).unwrap();let rate=wave.spec().sample_rate;
@@ -497,7 +497,7 @@ mod tests {
         let fixture=PathBuf::from(std::env::var_os("WHISPERA_TIMING_FIXTURES").expect("Synthetic fixtures"));let reference:serde_json::Value=serde_json::from_slice(&fs::read(fixture.join("reference.json")).unwrap()).unwrap();assert_eq!(reference["syntheticOnly"],true);
         let mut wave=hound::WavReader::open(fixture.join("synthetic-20s.wav")).unwrap();let rate=wave.spec().sample_rate;let base:Vec<i16>=wave.samples().map(Result::unwrap).collect();
         let samples:Vec<i16>=base.iter().copied().cycle().take(rate as usize*65).collect();let pcm:Vec<u8>=samples.iter().flat_map(|sample|sample.to_le_bytes()).collect();
-        crate::lossless_upload::configure(Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows){"../node_modules/ffmpeg-static/ffmpeg.exe"}else{"../node_modules/ffmpeg-static/ffmpeg"}));
+        crate::lossless_upload::configure(crate::screen::test_ffmpeg());
         let root=std::env::temp_dir().join(format!("whispera-long-timing-{}",uuid::Uuid::new_v4()));fs::create_dir(&root).unwrap();fs::write(root.join("session.json"),serde_json::to_vec(&audio::Manifest{id:"synthetic".into(),sample_rate:rate,created_at:"synthetic".into()}).unwrap()).unwrap();fs::write(root.join("audio.pcm"),[]).unwrap();let mut settings=Settings::default();settings.language="es".into();prepare(&root,settings,vec![]).unwrap();
         let stop=Arc::new(AtomicBool::new(false));let wake=Arc::new(tokio::sync::Notify::new());let dir=root.clone();let signal=stop.clone();let notification=wake.clone();
         tauri::async_runtime::block_on(async {
@@ -517,7 +517,7 @@ mod tests {
         let fixture=PathBuf::from(std::env::var_os("WHISPERA_TIMING_FIXTURES").expect("Synthetic fixtures"));
         let reference:serde_json::Value=serde_json::from_slice(&fs::read(fixture.join("reference.json")).unwrap()).unwrap();assert_eq!(reference["syntheticOnly"],true);
         let mut wave=hound::WavReader::open(fixture.join("synthetic-20s.wav")).unwrap();let spec=wave.spec();let samples:Vec<i16>=wave.samples().map(Result::unwrap).collect();assert_eq!(samples.len() as f64/spec.sample_rate as f64,20.);
-        crate::lossless_upload::configure(Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows){"../node_modules/ffmpeg-static/ffmpeg.exe"}else{"../node_modules/ffmpeg-static/ffmpeg"}));
+        crate::lossless_upload::configure(crate::screen::test_ffmpeg());
         let output=PathBuf::from(std::env::var_os("WHISPERA_DICTATION_RESULTS").expect("Results file"));let mut rows=Vec::new();
         for trial in 0..6 { for optimized in if trial%2==0 {[false,true]}else{[true,false]} {
             crate::lossless_upload::BENCHMARK_BYPASS.store(!optimized,Ordering::SeqCst);

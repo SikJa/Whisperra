@@ -1004,7 +1004,7 @@ mod tests {
         let manifest:serde_json::Value=serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["syntheticOnly"],true);
         crate::upload_tail::BENCHMARK_BYPASS.store(std::env::var("WHISPERA_THANKS_BASELINE").as_deref()==Ok("1"),std::sync::atomic::Ordering::SeqCst);
-        crate::lossless_upload::configure(Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows){"../node_modules/ffmpeg-static/ffmpeg.exe"}else{"../node_modules/ffmpeg-static/ffmpeg"}));
+        crate::lossless_upload::configure(crate::screen::test_ffmpeg());
         let files=std::env::var("WHISPERA_THANKS_FILES").expect("Explicit fixture names");
         let output=std::path::PathBuf::from(std::env::var_os("WHISPERA_THANKS_RESULTS").expect("Output"));
         let mut rows=vec![];

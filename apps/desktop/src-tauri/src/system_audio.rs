@@ -1,7 +1,10 @@
 #[cfg(target_os = "macos")]
 #[path = "macos/system_audio.rs"]
 mod platform;
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+#[path = "linux/system_audio.rs"]
+mod platform;
+#[cfg(not(windows))]
 pub use platform::*;
 
 #[cfg(target_os = "windows")]

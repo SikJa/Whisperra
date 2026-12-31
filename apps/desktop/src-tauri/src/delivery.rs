@@ -58,15 +58,23 @@ pub struct Status {
     pub last: Option<LastDelivery>,
 }
 
+/// Wayland does not tell which application has the focus.
+fn app_rules_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    { !crate::linux::x11::wayland() }
+    #[cfg(not(target_os = "linux"))]
+    { cfg!(windows) }
+}
+
 static LAST: Mutex<Option<LastDelivery>> = Mutex::new(None);
 
 pub fn status() -> Status {
     let clipboard = crate::clipboard_restore::status();
     let windows = cfg!(target_os = "windows");
     Status {
-        platform: if windows { "windows" } else { "macos" },
+        platform: if windows { "windows" } else if cfg!(target_os = "linux") { "linux" } else { "macos" },
         clipboard_restore_supported: crate::clipboard_restore::supported(),
-        app_rules_supported: windows,
+        app_rules_supported: app_rules_supported(),
         edit_supported: windows,
         send_supported: windows,
         recovery_seconds_left: clipboard.recovery_seconds_left,

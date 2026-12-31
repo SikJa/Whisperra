@@ -211,8 +211,7 @@ pub(crate) fn sync_overlay_input(app: &tauri::AppHandle, ctx: &Context) -> Resul
     } else {
         screen::protect(&overlay)?;
         screen::set_frame_region(&overlay, None)?;
-        overlay
-            .set_ignore_cursor_events(false)
+        crate::floating_window::click_through(&overlay, false)
             .map_err(|e| e.to_string())?;
         overlay.set_focusable(true).map_err(|e| e.to_string())?;
     }
@@ -227,7 +226,7 @@ pub fn hide_session(app: &tauri::AppHandle, secondary:bool) {
     editor.clear();
     sync_global_undo(app);
     if let Some(w)=app.get_webview_window(&session::label(scope,"screen-tools")) {
-        let _=w.set_ignore_cursor_events(true);
+        let _=crate::floating_window::click_through(&w, true);
         let _=crate::floating_window::set_pixel_rects(&w, None, 0);
         let _=w.hide();
         let _=session::emit_window(&w,"screen-editor-reset",Option::<Context>::None);
@@ -236,7 +235,7 @@ pub fn hide_session(app: &tauri::AppHandle, secondary:bool) {
         if let Some(w) = app.get_webview_window(&label) {
             let _ = screen::protect(&w);
             let _ = screen::set_frame_region(&w, None);
-            let _ = w.set_ignore_cursor_events(true);
+            let _ = crate::floating_window::click_through(&w, true);
             let _ = w.hide();
             let _ = session::emit_window(&w, "screen-editor-reset", Option::<Context>::None);
         }
@@ -439,8 +438,8 @@ pub(crate) fn freeze_order(window:&tauri::WebviewWindow,locked:bool)->Result<(),
 pub(crate) fn raise_window(window: &tauri::WebviewWindow) -> Result<(), String> {
     #[cfg(windows)]
     { window.hwnd().map_err(|e| e.to_string()).and_then(|hwnd| raise_native(windows::Win32::Foundation::HWND(hwnd.0))) }
-    #[cfg(target_os = "macos")]
-    { crate::screen_capture::macos::window_action(window, 1, None) }
+    #[cfg(not(windows))]
+    { crate::screen_capture::native::window_action(window, 1, None) }
 }
 #[cfg(windows)]
 pub(crate) fn raise_native(hwnd:windows::Win32::Foundation::HWND)->Result<(),String> {
@@ -641,8 +640,8 @@ pub(crate) fn preview_controls(app:&tauri::AppHandle,source:&tauri::WebviewWindo
         let native=positions.iter().map(|(window,dock)|window.hwnd().map(|h|(windows::Win32::Foundation::HWND(h.0),dock.x,dock.y))).collect::<Result<Vec<_>,_>>();
         #[cfg(windows)]
         let result=native.map_err(|e|e.to_string()).and_then(|windows|move_native_controls(&windows));
-        #[cfg(target_os = "macos")]
-        let result=positions.iter().try_for_each(|(window,dock)|crate::screen_capture::macos::place(window,*dock,false));
+        #[cfg(not(windows))]
+        let result=positions.iter().try_for_each(|(window,dock)|crate::screen_capture::native::place(window,*dock,false));
         if let Err(error)=result {let _=app_copy.state::<crate::storage::Store>().event(&format!("No se pudieron mover las herramientas de captura: {error}"));}
     }).map_err(|e|e.to_string())
 }
@@ -658,7 +657,7 @@ fn move_native_controls(windows:&[(windows::Win32::Foundation::HWND,i32,i32)])->
         EndDeferWindowPos(batch).map_err(|e|e.to_string())
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 fn screenshot(_app: &tauri::AppHandle, region: Region, exclude_ink: bool) -> Result<Vec<u8>, String> {
     crate::screen_capture::png_with_ink(region, !exclude_ink)
 }
@@ -991,7 +990,7 @@ fn open_session(
         screen::protect(&overlay)?;
         screen::set_frame_region(&overlay, None)?;
         screen::place_window(&overlay, region)?;
-        overlay.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+        crate::floating_window::click_through(&overlay, false).map_err(|e| e.to_string())?;
         overlay.set_focusable(true).map_err(|e| e.to_string())?;
         screen::update_native_backdrop(session::secondary(source_label), region);
     } else {
@@ -1002,7 +1001,7 @@ fn open_session(
     }
     screen::protect(&tools)?;
     let _ = crate::floating_window::set_pixel_rects(&tools, None, 0);
-    tools.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+    crate::floating_window::click_through(&tools, false).map_err(|e| e.to_string())?;
     set_tools_owner(&tools, Some(&overlay));
     place_controls(&tools, &ctx, region, monitor, false)?;
     editor.configured.store(true, Ordering::SeqCst);

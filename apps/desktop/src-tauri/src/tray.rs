@@ -51,7 +51,7 @@ pub fn shortcut_keys(value: &str) -> Vec<String> {
         .split('+')
         .map(|part| match part {
             "Control" | "Ctrl" | "CommandOrControl" => "Ctrl".to_owned(),
-            "Super" | "Meta" | "Cmd" | "Command" => if cfg!(target_os = "macos") { "Cmd" } else { "Win" }.to_owned(),
+            "Super" | "Meta" | "Cmd" | "Command" => if cfg!(target_os = "macos") { "Cmd" } else if cfg!(windows) { "Win" } else { "Super" }.to_owned(),
             "Alt" | "Option" => "Alt".to_owned(),
             "Space" => "Espacio".to_owned(),
             "Escape" => "Esc".to_owned(),
@@ -296,6 +296,16 @@ pub fn tray_menu_action(app: tauri::AppHandle, window: tauri::WebviewWindow, act
     Ok(())
 }
 
+/// Linux trays only show native menus and never report clicks on the icon.
+#[cfg(target_os = "linux")]
+pub fn native_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    tauri::menu::MenuBuilder::new(app)
+        .text("recorder", "Dictado").text("import", "Transcribir archivo…").separator()
+        .text("screenshot", "Capturar pantalla").text("screen", "Grabar pantalla").text("library", "Portapapeles").separator()
+        .text("settings", "Configuración").text("updates", "Buscar actualizaciones").separator()
+        .text("quit", "Salir de Whispera").build()
+}
+
 pub fn run(app: &tauri::AppHandle, action: &str) {
     use crate::{engine, library, lifecycle, replay, screen};
     let app = app.clone();
@@ -350,7 +360,7 @@ mod tests {
     fn shortcuts_become_keycaps() {
         assert_eq!(shortcut_keys("Control+Shift+Space"), ["Ctrl", "Shift", "Espacio"]);
         assert_eq!(shortcut_keys("Alt+KeyZ"), ["Alt", "Z"]);
-        assert_eq!(shortcut_keys("Super+Digit4"), [if cfg!(target_os = "macos") { "Cmd" } else { "Win" }, "4"]);
+        assert_eq!(shortcut_keys("Super+Digit4"), [if cfg!(target_os = "macos") { "Cmd" } else if cfg!(windows) { "Win" } else { "Super" }, "4"]);
         assert_eq!(shortcut_keys("|"), ["|"]);
         assert!(shortcut_keys("").is_empty());
     }

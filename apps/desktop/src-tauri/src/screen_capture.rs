@@ -8,7 +8,10 @@ use image::{
 };
 #[cfg(target_os = "macos")]
 #[path = "macos/capture.rs"]
-pub(crate) mod macos;
+pub(crate) mod native;
+#[cfg(target_os = "linux")]
+#[path = "linux/capture.rs"]
+pub(crate) mod native;
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
@@ -301,17 +304,17 @@ pub fn freeze_with_flush(region: Region, flush_dwm: bool) -> Result<FrozenFrame,
     }
     Ok(FrozenFrame { region, bgra: bytes, preview: Default::default() })
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub fn freeze(region: Region) -> Result<FrozenFrame, String> {
-    Ok(FrozenFrame { region, bgra: macos::snapshot(region, false)?, preview: Default::default() })
+    Ok(FrozenFrame { region, bgra: native::snapshot(region, false)?, preview: Default::default() })
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub fn freeze_with_flush(region: Region, _flush_dwm: bool) -> Result<FrozenFrame, String> {
     freeze(region)
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub fn png_with_ink(region: Region, ink: bool) -> Result<Vec<u8>, String> {
-    let mut bytes = macos::snapshot(region, ink)?;
+    let mut bytes = native::snapshot(region, ink)?;
     opaque_rgba(&mut bytes);
     encode_png(&bytes, region)
 }

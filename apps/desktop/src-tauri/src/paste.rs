@@ -1,7 +1,10 @@
 #[cfg(target_os = "macos")]
 #[path = "macos/paste.rs"]
 mod platform;
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+#[path = "linux/paste.rs"]
+mod platform;
+#[cfg(not(windows))]
 pub use platform::*;
 
 #[cfg(target_os = "windows")]
@@ -620,7 +623,7 @@ pub use platform::*;
 fn path_only_video_app(executable: &str) -> bool {
     executable.rsplit(['/', '\\']).next().is_some_and(|name| name.eq_ignore_ascii_case("antigravity.exe"))
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub fn prefers_video_path(_target: Target) -> bool { false }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use std::sync::{
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(windows), test))]
 #[path = "macos/shortcuts.rs"]
 mod macos;
 
@@ -56,6 +56,11 @@ pub fn register_key(app: &tauri::AppHandle, key: Shortcut) -> Result<(), String>
     app.global_shortcut().register(key).map_err(|_| {
         "Otra aplicacion usa ese atajo. Cierra la Whispera anterior o elige otro.".to_string()
     })?;
+    #[cfg(target_os = "linux")]
+    if let Err(error) = crate::linux::gnome_keys::register(key) {
+        let _ = app.global_shortcut().unregister(key);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -63,6 +68,8 @@ pub fn unregister_key(app: &tauri::AppHandle, key: Shortcut) -> Result<(), Strin
     if is_hook_managed(key) {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    crate::linux::gnome_keys::unregister(key)?;
     if app.global_shortcut().is_registered(key) {
         app.global_shortcut()
             .unregister(key)
@@ -216,7 +223,7 @@ pub fn parse(value: &str) -> Result<Shortcut, String> {
         return parse_named_shortcut(value);
     }
     let character = value.chars().next().unwrap();
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     return macos::parse_character(character);
     #[cfg(target_os = "windows")]
     parse_windows_character(character)

@@ -44,7 +44,7 @@ fn encode_in_memory(bytes:&[u8])->Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::Path, time::Duration};
+    use std::{fs, time::Duration};
     struct Scratch(PathBuf);
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -54,7 +54,7 @@ mod tests {
     }
     #[test]
     fn compressed_upload_decodes_to_every_original_sample_and_failure_preserves_source() {
-        let binary=Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows){"../node_modules/ffmpeg-static/ffmpeg.exe"}else{"../node_modules/ffmpeg-static/ffmpeg"});
+        let binary=crate::screen::test_ffmpeg();
         let mut cursor=Cursor::new(Vec::new());let spec=hound::WavSpec{channels:2,sample_rate:48000,bits_per_sample:16,sample_format:hound::SampleFormat::Int};
         let expected:Vec<i16>=(0..48000*2*4).map(|i|((i%200) as i16-100)*123).collect();
         {let mut writer=hound::WavWriter::new(&mut cursor,spec).unwrap();for sample in &expected {writer.write_sample(*sample).unwrap();}writer.finalize().unwrap();}

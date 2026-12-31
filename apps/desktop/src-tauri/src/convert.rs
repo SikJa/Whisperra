@@ -412,6 +412,20 @@ fn move_without_replacing(source: &Path, destination: &Path) -> io::Result<()> {
     else { Err(io::Error::last_os_error()) }
 }
 
+#[cfg(target_os = "linux")]
+fn move_without_replacing(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::{ffi::{c_char, c_int, CString}, os::unix::ffi::OsStrExt};
+    unsafe extern "C" {
+        fn renameat2(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: u32) -> c_int;
+    }
+    const AT_FDCWD: c_int = -100;
+    const RENAME_NOREPLACE: u32 = 1;
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let destination = CString::new(destination.as_os_str().as_bytes())?;
+    if unsafe { renameat2(AT_FDCWD, source.as_ptr(), AT_FDCWD, destination.as_ptr(), RENAME_NOREPLACE) } == 0 { Ok(()) }
+    else { Err(io::Error::last_os_error()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,8 +506,7 @@ mod tests {
 
     #[test]
     fn ffmpeg_converts_real_media_offline_and_keeps_the_input() {
-        let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules/ffmpeg-static")
-            .join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+        let binary = crate::screen::test_ffmpeg();
         assert!(binary.is_file(), "FFmpeg must be installed with npm ci");
         let directory = test_directory();
         let source = directory.0.join("entrada & micrófono.mp4");

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { isMac } from './platform';
+import { isMac, isWindows } from './platform';
 
 // Serialize focus changes so moving between fields cannot leave shortcuts paused.
 let pending: Promise<unknown> = Promise.resolve();
@@ -11,7 +11,7 @@ export function captureHotkey(active: boolean) {
 export async function finishHotkeyCapture() { await captureHotkey(false); }
 
 const names: Record<string,string> = {
-  control:'Ctrl', ctrl:'Ctrl', alt:isMac?'Option':'Alt', shift:'Shift', super:isMac?'Cmd':'Win', meta:isMac?'Cmd':'Win',
+  control:'Ctrl', ctrl:'Ctrl', alt:isMac?'Option':'Alt', shift:'Shift', super:isMac?'Cmd':isWindows?'Win':'Super', meta:isMac?'Cmd':isWindows?'Win':'Super',
   space:'Espacio', enter:'Enter', escape:'Esc', backspace:'Retroceso', delete:'Supr',
   arrowup:'↑', arrowdown:'↓', arrowleft:'←', arrowright:'→',
   equal:'=', minus:'−', comma:',', period:'.', slash:'/', backslash:'\\',
@@ -37,11 +37,11 @@ export function eventHotkey(e: KeyboardEvent): string | undefined {
   // Windows RegisterHotKey uses virtual keys, not DOM scan codes. For a bare
   // printable key, preserve its character so native VkKeyScanW uses the layout.
   // In Latin American layouts, code=Backquote/key="|" is VK_OEM_5, not VK_OEM_3.
-  if (!isMac && !held.length && /^(Key[A-Z]|Digit[0-9]|Backquote|Backslash|Bracket(Left|Right)|Comma|Equal|Minus|Period|Quote|Semicolon|Slash|IntlBackslash)$/.test(e.code) && e.key.length === 1 && e.key !== ' ') return e.key;
-  // macOS maps physical codes explicitly; modified combinations retain their
+  if (isWindows && !held.length && /^(Key[A-Z]|Digit[0-9]|Backquote|Backslash|Bracket(Left|Right)|Comma|Equal|Minus|Period|Quote|Semicolon|Slash|IntlBackslash)$/.test(e.code) && e.key.length === 1 && e.key !== ' ') return e.key;
+  // macOS and Linux map physical codes explicitly; modified combinations retain their
   // existing named-key representation.
   let code=e.code;
-  if(!isMac){
+  if(isWindows){
     if((!code||code==='Unidentified')&&!held.length&&['|','º','¬','`'].includes(e.key))return e.key;
     if(oemCodes[e.keyCode]&&(!code||code==='Unidentified'||e.key==='Dead'||held.length))code=oemCodes[e.keyCode];
   }

@@ -1,10 +1,10 @@
 //! Verify the executable, not just the existence of a Run value. Packaged
 //! launchers can provide a private HKCU view even without package identity.
 //! Always use the real Windows provider, caching reads between explicit actions.
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 #[path = "macos/startup.rs"]
 mod platform;
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub use platform::*;
 
 #[cfg(target_os = "windows")]

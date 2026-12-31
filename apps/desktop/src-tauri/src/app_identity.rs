@@ -27,6 +27,8 @@ const TERMINALS: &[&str] = &[
     "windowsterminal", "wt", "openconsole", "conhost", "cmd", "powershell", "pwsh",
     "mintty", "putty", "kitty", "wezterm-gui", "alacritty", "hyper", "tabby", "conemu",
     "conemu64", "cmder", "wsl", "bash", "mobaxterm", "termius", "warp",
+    "gnome-terminal-server", "kgx", "ptyxis", "konsole", "xfce4-terminal", "xterm", "foot",
+    "ghostty", "tilix", "terminator",
 ];
 
 pub fn is_browser(name: &str) -> bool {
@@ -42,6 +44,9 @@ pub fn is_terminal(name: &str) -> bool {
 pub fn terminal_paste_keys(name: &str) -> Option<crate::dictation_options::PasteKeys> {
     use crate::dictation_options::PasteKeys;
     match app_stem(name).as_str() {
+        // On Linux Shift+Insert pastes the mouse selection, not the clipboard.
+        "kitty" | "gnome-terminal-server" | "kgx" | "ptyxis" | "konsole" | "xfce4-terminal" | "foot"
+        | "ghostty" | "tilix" | "terminator" if cfg!(target_os = "linux") => Some(PasteKeys::CtrlShiftV),
         // Git Bash (mintty) and PuTTY paste with Shift+Insert; Ctrl+V sends a literal ^V.
         "mintty" | "putty" | "kitty" => Some(PasteKeys::ShiftInsert),
         // Alacritty and WezTerm bind paste to Ctrl+Shift+V.

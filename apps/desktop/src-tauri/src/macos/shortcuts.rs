@@ -28,7 +28,7 @@ pub(super) fn parse_character(character: char) -> Result<Shortcut, String> {
         _ => return Err("Captura esa tecla desde Configuracion usando su codigo fisico. Ejemplo: Control+Shift+KeyZ".into()),
     };
     let value = if shift { format!("Shift+{key}") } else { key };
-    Shortcut::from_str(&value).map_err(|_| "No se pudo interpretar esa tecla de macOS".into())
+    Shortcut::from_str(&value).map_err(|_| "No se pudo interpretar esa tecla".into())
 }
 
 #[cfg(test)]

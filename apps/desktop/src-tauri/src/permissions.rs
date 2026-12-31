@@ -26,7 +26,7 @@ pub fn platform_permissions() -> Permissions {
         screen: label(unsafe { whispera_permission_status(1) }),
         microphone: label(unsafe { whispera_permission_status(2) }) } }
     #[cfg(not(target_os = "macos"))]
-    { Permissions { platform: "windows", accessibility: "not-applicable", screen: "not-applicable", microphone: "not-applicable" } }
+    { Permissions { platform: if cfg!(windows) { "windows" } else { "linux" }, accessibility: "not-applicable", screen: "not-applicable", microphone: "not-applicable" } }
 }
 
 pub fn ensure_microphone() -> Result<(), String> {

@@ -391,7 +391,7 @@ pub fn measure_storage(app: &tauri::AppHandle) -> StorageUsage {
     let settings: Settings = store.get("settings").unwrap_or_default();
     let recordings = app.state::<Engine>().recorder.root.clone();
     let screen_root = app.path().app_cache_dir().ok().map(|p| p.join("screen-recordings"));
-    let shared_root = app.path().video_dir().ok().map(|p| p.join("Whispera").join("Compartir"));
+    let shared_root = app.path().video_dir().or_else(|_| app.path().home_dir().map(|home| home.join("Videos"))).ok().map(|p| p.join("Whispera").join("Compartir"));
     let lib_images = app.path().app_data_dir().ok().map(|p| p.join("library-images"));
     let lib_previews = app.path().app_cache_dir().ok().map(|p| p.join("media-previews"));
     let lib_shots = app.path().app_cache_dir().ok().map(|p| p.join("screenshots"));
@@ -459,7 +459,7 @@ pub fn run_cleanup_pass(app: &tauri::AppHandle, include_fresh_temp: bool) -> Res
     }
 
     let screen_root = app.path().app_cache_dir().ok().map(|p| p.join("screen-recordings"));
-    let shared_root = app.path().video_dir().ok().map(|p| p.join("Whispera").join("Compartir"));
+    let shared_root = app.path().video_dir().or_else(|_| app.path().home_dir().map(|home| home.join("Videos"))).ok().map(|p| p.join("Whispera").join("Compartir"));
     let (hours, live) = crate::library::screen_retention(&store).unwrap_or((48, Vec::new()));
 
     if let Some(root) = &screen_root {

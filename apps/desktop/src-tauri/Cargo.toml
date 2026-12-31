@@ -3,7 +3,7 @@ name = "whispera-desktop"
 version = "0.3.0-beta.6"
 edition = "2021"
 license = "MIT"
-description = "Floating voice dictation, captures and clipboard for Windows and macOS"
+description = "Floating voice dictation, captures and clipboard for Windows, macOS and Linux"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
@@ -53,6 +53,16 @@ windows = { version = "0.61", features = ["Win32_Media_Audio", "Win32_Media_Audi
 # On-device transcription on Metal.
 transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"] }
 keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# On-device transcription; Vulkan when a driver is present, CPU otherwise.
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["vulkan"] }
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+# Already in the tree through Tauri and its plugins; used directly by src/linux.
+gtk = "0.18"
+x11rb = { version = "0.13", features = ["xfixes", "xtest"] }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+zbus = "5"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

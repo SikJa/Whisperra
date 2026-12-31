@@ -79,6 +79,11 @@ mod bridge {
 }
 #[cfg(target_os = "macos")]
 pub(crate) use bridge::*;
+#[cfg(target_os = "linux")]
+#[path = "../linux/clipboard.rs"]
+mod bridge;
+#[cfg(target_os = "linux")]
+pub(crate) use bridge::*;
 
 #[cfg(test)]
 mod tests {

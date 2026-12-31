@@ -31,7 +31,7 @@ fn synthetic_capture_copy_preparation() {
 #[test]
 #[ignore = "Sends only the explicitly supplied synthetic 20-second fixture to Groq"]
 fn synthetic_segment_latency() {
-    crate::lossless_upload::configure(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows){"../node_modules/ffmpeg-static/ffmpeg.exe"}else{"../node_modules/ffmpeg-static/ffmpeg"}));
+    crate::lossless_upload::configure(crate::screen::test_ffmpeg());
     let root = PathBuf::from(std::env::var_os("WHISPERA_TIMING_FIXTURES").expect("Synthetic fixture directory required"));
     let reference: serde_json::Value = serde_json::from_slice(&fs::read(root.join("reference.json")).unwrap()).unwrap();
     assert_eq!(reference["syntheticOnly"], true);

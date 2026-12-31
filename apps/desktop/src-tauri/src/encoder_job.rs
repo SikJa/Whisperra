@@ -23,16 +23,16 @@ impl Encoder{
 #[cfg(windows)]
 impl Drop for Encoder{fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();unsafe{let _=CloseHandle(self.job);}}}
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub struct Encoder {
     pub child: Child,
     guardian: Child,
 }
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Encoder {
     pub fn spawn(command: &mut Command) -> Result<Self, String> {
         use std::{os::unix::process::CommandExt, process::Stdio};
-        // macOS has no PR_SET_PDEATHSIG. Only this process owns the guardian's
+        // macOS has no PR_SET_PDEATHSIG and on Linux it follows the thread, not the process. Only this process owns the guardian's
         // stdin writer: a crash closes it and kills the encoder's process group.
         let mut child = command.process_group(0).spawn().map_err(|e| e.to_string())?;
         let guardian = Command::new("/bin/sh")
@@ -47,7 +47,7 @@ impl Encoder {
         }
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Drop for Encoder {
     fn drop(&mut self) {
         use std::io::Write;
@@ -61,7 +61,7 @@ impl Drop for Encoder {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

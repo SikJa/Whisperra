@@ -99,8 +99,8 @@ fn start(app:&tauri::AppHandle,value:Preferences)->Result<(),String>{
     let binary=crate::screen::ffmpeg(app)?;
     let monitor=app.primary_monitor().map_err(|e|e.to_string())?.ok_or("No hay pantalla principal")?;
     let screen=Screen{x:monitor.position().x,y:monitor.position().y,width:monitor.size().width,height:monitor.size().height,name:monitor.name().cloned().unwrap_or_default(),
-        #[cfg(target_os="macos")]
-        region:crate::screen_capture::macos::monitor_region(&monitor)?,
+        #[cfg(not(windows))]
+        region:crate::screen_capture::native::monitor_region(&monitor)?,
     };
     let (tx,rx)=mpsc::channel();let app_worker=app.clone();
     change(app,|s|{s.phase="starting".into();s.error.clear();s.available_seconds=0.;});
@@ -228,6 +228,9 @@ pub(crate) fn hardware_encoder(binary:&Path)->Result<String,String>{
     let candidates=["h264_nvenc","h264_amf","h264_qsv"];
     #[cfg(target_os="macos")]
     let candidates=["h264_videotoolbox"];
+    // The bundled Linux FFmpeg has no GPU encoder; at 1080p the CPU one keeps up.
+    #[cfg(target_os="linux")]
+    let candidates=["libx264"];
     // NVENC rejects frames under ~145 px, so a smaller probe always missed NVIDIA cards.
     for name in candidates{
         let mut cmd=command(binary);cmd.args(["-hide_banner","-loglevel","error","-f","lavfi","-i","color=size=256x256:rate=30","-t","0.1","-an"]).args(encoder_args(name)).args(["-f","null","-"]).stdout(Stdio::null()).stderr(Stdio::null());
@@ -250,10 +253,10 @@ pub(crate) fn run_command(command:&mut Command,timeout:Duration)->Result<(),Stri
         if start.elapsed()>timeout{return Err("El video tardó demasiado en prepararse".into());}std::thread::sleep(Duration::from_millis(25));}
 }
 struct Screen{x:i32,y:i32,width:u32,height:u32,name:String,
-    #[cfg(target_os="macos")]
+    #[cfg(not(windows))]
     region:crate::screen::Region,
 }
-#[cfg(target_os="macos")]
+#[cfg(not(windows))]
 pub(crate) fn dda_index(_name:&str)->Option<u32>{None}
 #[cfg(windows)]
 pub(crate) fn dda_index(name:&str)->Option<u32>{
@@ -305,6 +308,12 @@ fn capture_command(binary:&Path,screen:&Screen,encoder:&str,dir:&Path,dda:Option
         let _=dda;
         cmd.args(["-use_wallclock_as_timestamps","1","-f","rawvideo","-pixel_format","nv12","-video_size",&format!("{width}x{height}"),"-i","pipe:0","-vf","setpts=PTS-STARTPTS"]);
     }
+    #[cfg(target_os="linux")]
+    {
+        let _=dda;
+        cmd.args(crate::screen_capture::native::x11grab_input(screen.region.x,screen.region.y,screen.region.width,screen.region.height)?);
+        cmd.args(["-vf",&format!("scale={width}:{height},format=nv12,setpts=PTS-STARTPTS")]);
+    }
     cmd.arg("-an").args(encoder_args(encoder));
     #[cfg(target_os="macos")]
     cmd.args(["-pix_fmt","nv12","-fps_mode","cfr","-r","30"]);
@@ -326,7 +335,7 @@ fn record(app:&tauri::AppHandle,prefs:&Preferences,binary:&Path,screen:Screen,rx
     let mut tracks=Vec::new();if ["system","both"].contains(&prefs.audio.as_str()){tracks.push(replay_audio::Audio::new(true,prefs.seconds)?);}if ["microphone","both"].contains(&prefs.audio.as_str()){tracks.push(replay_audio::Audio::new(false,prefs.seconds)?);}
     let mut process=Encoder::spawn(&mut capture_command(binary,&screen,&encoder,&temp.path,dda_index(&screen.name))?)?;
     #[cfg(target_os="macos")]
-    let mut native_video=crate::screen_capture::macos::Video::start(screen.region,dimensions(screen.width,screen.height),process.child.stdin.take().ok_or("No se pudo abrir el buffer")?)?;
+    let mut native_video=crate::screen_capture::native::Video::start(screen.region,dimensions(screen.width,screen.height),process.child.stdin.take().ok_or("No se pudo abrir el buffer")?)?;
     let started=Instant::now();let elapsed=Arc::new(AtomicU64::new(0));let progress=elapsed.clone();
     let stdout=process.child.stdout.take().ok_or("No se pudo leer el buffer")?;
     let reader=std::thread::spawn(move||{for line in BufReader::new(stdout).lines().map_while(Result::ok){if let Some(value)=line.strip_prefix("out_time_us="){if let Ok(value)=value.parse::<u64>(){progress.store(value,Ordering::Relaxed);}}}});
@@ -416,7 +425,7 @@ mod tests{
 #[cfg(test)]
 mod media_tests {
     use super::*;
-    fn binary()->PathBuf{Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules/ffmpeg-static").join(if cfg!(target_os="macos"){"ffmpeg"}else{"ffmpeg.exe"})}
+    fn binary()->PathBuf{crate::screen::test_ffmpeg()}
     fn duration(binary:&Path,path:&Path)->f64{
         let output=command(binary).args(["-hide_banner","-i"]).arg(path).output().unwrap();
         crate::library_media::duration(&String::from_utf8_lossy(&output.stderr)).unwrap()

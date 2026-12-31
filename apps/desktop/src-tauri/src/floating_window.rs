@@ -49,6 +49,8 @@ pub async fn recorder_region(window: tauri::WebviewWindow, rects: Vec<HitRect>) 
     }
     #[cfg(target_os = "macos")]
     return macos::region(window, rects);
+    #[cfg(target_os = "linux")]
+    return linux::region(window, rects);
     #[cfg(target_os = "windows")]
     {
         let clone = window.clone();
@@ -106,6 +108,15 @@ pub fn recorder_size(window: tauri::WebviewWindow, scale: f64) -> Result<(), Str
     window
         .set_size(tauri::LogicalSize::new(520. * scale, 520. * scale))
         .map_err(|e| e.to_string())
+}
+
+/// Lets the mouse reach whatever is below the whole window.
+pub fn click_through(window: &tauri::WebviewWindow, enabled: bool) -> tauri::Result<()> {
+    // Tao aborts the process when the window has not been shown yet.
+    #[cfg(target_os = "linux")]
+    return linux::click_through(window, enabled);
+    #[cfg(not(target_os = "linux"))]
+    window.set_ignore_cursor_events(enabled)
 }
 
 /// Applies an exact physical-pixel hit region (union of rounded rectangles) or clears it (`None`).
@@ -342,12 +353,12 @@ pub fn hide_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
 pub fn apply_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
     apply(window)
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub fn show_passive(window: &tauri::WebviewWindow) -> Result<(), String> {
-    apply(window)?;
+    apply_passive(window)?;
     window.show().map_err(|e| e.to_string())
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub fn show_preserving_region(window: &tauri::WebviewWindow) -> Result<(), String> {
     apply(window)?;
     window.show().map_err(|e| e.to_string())
@@ -425,6 +436,11 @@ fn apply_native(hwnd: HWND, passive: bool, show: bool, clear_region: bool) -> Re
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{apply, set_menu_bar_mode};
+#[cfg(target_os = "linux")]
+#[path = "linux/floating_window.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{apply, apply_passive, hide_passive, place_recorder};
 
 #[cfg(test)]
 mod tests {

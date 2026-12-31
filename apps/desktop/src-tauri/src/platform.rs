@@ -18,6 +18,17 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
     let mut command = { let mut c = std::process::Command::new("explorer.exe"); c.arg(format!("/select,{}", path.display())); c };
     #[cfg(target_os = "macos")]
     let mut command = { let mut c = std::process::Command::new("/usr/bin/open"); c.arg("-R").arg(path); c };
+    // The FileManager1 interface selects the file; opening its folder is the fallback.
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let uri = tauri::Url::from_file_path(path).map_err(|_| "Ruta no v\u{e1}lida")?;
+        let shown = std::process::Command::new("gdbus").args(["call", "--session", "--dest", "org.freedesktop.FileManager1",
+            "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems"])
+            .arg(format!("['{}']", uri.as_str().replace('\'', "%27"))).arg("")
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        if shown.is_ok_and(|status| status.success()) { return Ok(()); }
+        let mut c = std::process::Command::new("xdg-open"); c.arg(path.parent().unwrap_or(path)); c
+    };
     command.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -31,6 +42,8 @@ fn open(target: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     { std::process::Command::new("/usr/bin/open").arg(target).spawn().map(|_| ()).map_err(|e| e.to_string()) }
+    #[cfg(target_os = "linux")]
+    { std::process::Command::new("xdg-open").arg(target).spawn().map(|_| ()).map_err(|e| e.to_string()) }
 }
 
 #[cfg(test)]

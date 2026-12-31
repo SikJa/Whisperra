@@ -155,7 +155,7 @@ export type DictationDelivery = {
   message: string; rule: string | null; keys: PasteKeys | null; app: string | null; site: string | null;
 };
 export type DictationStatus = {
-  platform: "windows" | "macos"; clipboardRestoreSupported: boolean; appRulesSupported: boolean;
+  platform: "windows" | "macos" | "linux"; clipboardRestoreSupported: boolean; appRulesSupported: boolean;
   editSupported: boolean; sendSupported: boolean; recoverySecondsLeft: number | null;
   clipboardLast: string | null; clipboardPartial: boolean; last: DictationDelivery | null;
 };

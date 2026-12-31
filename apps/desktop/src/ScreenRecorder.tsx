@@ -9,7 +9,7 @@ import './screen-recorder.css';
 import {useAutoSave,AutoSaveStatus} from './useAutoSave';
 import { SettingsSwitch } from './ResourceControls';
 import { type CapturePreferences as Preferences, defaultCapturePreferences, VideoAudioSettings } from './CaptureSettings';
-import { commandKey, isMac, systemName } from './platform';
+import { commandKey, isMac, isWindows, systemName } from './platform';
 
 type Status = { phase: string; seconds: number; path: string; error: string; copied: boolean; notice?: string };
 type PendingVideo = { id: string; error: string; bytes: number; modified: number };
@@ -48,7 +48,7 @@ export default function ScreenRecorder({compact=false,copyOnly=false}:{compact?:
     if (!native) return;
     let alive = true;
     setPreferencesReady(false);setPreferencesError('');
-    Promise.all([invoke<Preferences>('screen_preferences'),isMac?Promise.resolve(false):invoke<boolean>('windows_capture_shortcuts')]).then(([p,keys]) => {
+    Promise.all([invoke<Preferences>('screen_preferences'),!isWindows?Promise.resolve(false):invoke<boolean>('windows_capture_shortcuts')]).then(([p,keys]) => {
       if(alive){setPreferences({...defaultCapturePreferences,...p});setWindowsShortcuts(keys);setPreferencesReady(true);}
     }).catch(e => { if (alive) setPreferencesError(String(e)); });
     let timer:ReturnType<typeof setTimeout>;
@@ -79,7 +79,7 @@ export default function ScreenRecorder({compact=false,copyOnly=false}:{compact?:
       </div>
       <h3>Capturas de imagen</h3>
       <div className="swift-group">
-        {!isMac && <div className="form-row"><label htmlFor="windows-capture-shortcuts">Impr Pant para Whispera<span>Mientras Whispera está abierto, las capturas de Windows pasan a Ctrl + Alt + Shift + F12.</span></label><SettingsSwitch id="windows-capture-shortcuts" label="Impr Pant para Whispera" checked={windowsShortcuts} disabled={!native||occupied||busy} onChange={enabled=>void run(async()=>{await invoke('save_windows_capture_shortcuts',{enabled});setWindowsShortcuts(enabled);},'Atajos de captura guardados.')}/></div>}
+        {isWindows && <div className="form-row"><label htmlFor="windows-capture-shortcuts">Impr Pant para Whispera<span>Mientras Whispera está abierto, las capturas de Windows pasan a Ctrl + Alt + Shift + F12.</span></label><SettingsSwitch id="windows-capture-shortcuts" label="Impr Pant para Whispera" checked={windowsShortcuts} disabled={!native||occupied||busy} onChange={enabled=>void run(async()=>{await invoke('save_windows_capture_shortcuts',{enabled});setWindowsShortcuts(enabled);},'Atajos de captura guardados.')}/></div>}
         {!compact&&copyControl}
         <div className="form-row"><label htmlFor="screen-frame-color">Color del recuadro<span>Para capturas y video. Blanco por defecto.</span></label>{compact?<div className="q-colors" role="group" aria-label="Color del recuadro">
           {['#394153','#325e8b','#655299','#246959','#985034','#943d57'].map((color,i)=><button key={color} style={{backgroundColor:color}} aria-label={['Grafito','Azul','Violeta','Verde','Naranja','Rosa'][i]} aria-pressed={preferences.frame_color===color} disabled={occupied||busy} onClick={()=>changePreferences({...preferences,frame_color:color})}/>)}

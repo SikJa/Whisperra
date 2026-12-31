@@ -1211,7 +1211,7 @@ fn preferred_gpu_devices() -> Vec<(Backend, Device)> {
                 continue;
             }
             let backend = match dev.kind.as_str() {
-                #[cfg(windows)]
+                #[cfg(not(target_os = "macos"))]
                 "vulkan" => Backend::Vulkan,
                 #[cfg(target_os = "macos")]
                 "metal" => Backend::Metal,
@@ -1220,7 +1220,7 @@ fn preferred_gpu_devices() -> Vec<(Backend, Device)> {
                 _ => continue,
             };
             let preferred_kind = match dev.kind.as_str() {
-                #[cfg(windows)]
+                #[cfg(not(target_os = "macos"))]
                 "vulkan" => true,
                 #[cfg(target_os = "macos")]
                 "metal" => true,

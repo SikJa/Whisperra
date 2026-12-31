@@ -3,7 +3,10 @@
 #[cfg(target_os = "macos")]
 #[path = "macos/paste_focus.rs"]
 mod platform;
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+#[path = "linux/paste_focus.rs"]
+mod platform;
+#[cfg(not(windows))]
 pub use platform::*;
 
 #[cfg(target_os = "windows")]

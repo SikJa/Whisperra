@@ -99,7 +99,7 @@ static RELOADED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 pub fn mark_main_thread() {
     let _ = MAIN_THREAD.set(std::thread::current().id());
 }
-fn on_main_thread() -> bool {
+pub(crate) fn on_main_thread() -> bool {
     MAIN_THREAD.get().is_some_and(|id| *id == std::thread::current().id())
 }
 fn retiring_entries() -> std::sync::MutexGuard<'static, Vec<(String, Instant)>> {

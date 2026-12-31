@@ -16,7 +16,7 @@ use std::{
 use tauri::{Emitter, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(windows), test))]
 #[path = "macos/clipboard.rs"]
 pub(crate) mod clipboard;
 static GATE: Mutex<()> = Mutex::new(());
@@ -156,7 +156,7 @@ impl Library {
 fn clipboard_sequence() -> Option<u64> {
     #[cfg(windows)]
     { clipboard_win::seq_num().map(|n| u64::from(n.get())) }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     { clipboard::sequence() }
 }
 /// A paste in flight needs the clipboard to itself: a second reader holding it open
@@ -598,7 +598,7 @@ fn collect(app: &tauri::AppHandle) -> Result<(), String> {
     }
     Ok(())
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 fn collect(app: &tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<Library>();
     let previous = *state.sequence.lock().map_err(|_| "Biblioteca ocupada")?;
@@ -664,6 +664,8 @@ fn reveal_file(path: &Path) -> Result<(), String> {
         std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.display()))
             .spawn().map_err(|e| e.to_string())?;
     }
+    #[cfg(target_os = "linux")]
+    crate::platform::reveal_path(path)?;
     #[cfg(target_os = "macos")]
     {
         let status = std::process::Command::new("/usr/bin/open").arg("-R").arg(path)
@@ -1074,7 +1076,7 @@ pub async fn library_drag(
     crate::native_drag::release_source_capture(&window)?;
     #[cfg(windows)]
     let source = window.hwnd().map_err(|e| e.to_string())?.0 as usize as i64;
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     let source = window;
     tauri::async_runtime::spawn_blocking(move || {
     let data = rows(&app.state::<Store>())?
@@ -1490,7 +1492,7 @@ pub(crate) fn hide(app: &tauri::AppHandle) -> Result<(), String> {
 /// Keeps a long-lived panel on its monitor's current work area (resolution or
 /// taskbar changes while it was parked). Only touches the window when it differs.
 fn fit_to_monitor(w: &tauri::WebviewWindow) {
-    let Ok(Some(m)) = w.current_monitor().or_else(|_| w.primary_monitor()) else { return; };
+    let Some(m) = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten()) else { return; };
     let work = m.work_area();
     let size = tauri::PhysicalSize::new(work.size.width, work.size.height);
     let position = tauri::PhysicalPosition::new(work.position.x, work.position.y);
@@ -1500,6 +1502,13 @@ fn fit_to_monitor(w: &tauri::WebviewWindow) {
     if w.outer_position().ok() != Some(position) {
         let _ = w.set_position(position);
     }
+}
+/// WebKitGTK gives a hidden page a 0x0 viewport, and the panel waits for a laid out one
+/// before asking to be shown. It is transparent and click-through until then.
+#[cfg(target_os = "linux")]
+fn present_transparent(window: &tauri::WebviewWindow) -> Result<(), String> {
+    crate::floating_window::click_through(window, true).map_err(|e| e.to_string())?;
+    crate::floating_window::show_preserving_region(window)
 }
 fn build(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     let w = tauri::WebviewWindowBuilder::new(
@@ -1521,7 +1530,7 @@ fn build(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     .map_err(|e| e.to_string())?;
     crate::floating_window::apply(&w)?;
     #[cfg(not(windows))]
-    w.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
+    crate::floating_window::click_through(&w, true).map_err(|e| e.to_string())?;
     fit_to_monitor(&w);
     crate::memory_guard::watch_renderer(&w);
     Ok(w)
@@ -1608,6 +1617,8 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
         COLD_OPEN.store(false, Ordering::SeqCst);
         fit_to_monitor(&w);
         wake_webview(&w, gen, true);
+        #[cfg(target_os = "linux")]
+        present_transparent(&w)?;
         watch_open(&app, gen, false);
         return Ok(()); // The frontend commits its hit region before showing.
     }
@@ -1622,6 +1633,8 @@ fn toggle(app: tauri::AppHandle) -> Result<(), String> {
     match build(&app) {
         Ok(window) => {
             wake_webview(&window, generation, true);
+            #[cfg(target_os = "linux")]
+            present_transparent(&window)?;
             watch_open(&app, generation, true);
         }
         Err(error) => {
@@ -1644,8 +1657,9 @@ pub fn library_window(app: tauri::AppHandle, window: tauri::WebviewWindow, opera
             if current == 0 || generation != Some(current) { return Ok(json!(false)); }
             wake_webview(&window, current, false);
             crate::floating_window::show_preserving_region(&window)?;
-            #[cfg(not(windows))]
-            window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+            // On Linux the hit region just committed is what ends click-through.
+            #[cfg(target_os = "macos")]
+            crate::floating_window::click_through(&window, false).map_err(|e| e.to_string())?;
             if shelf.open_gen.load(Ordering::SeqCst) != current { return Ok(json!(false)); }
             shelf.presented_gen.store(current, Ordering::SeqCst);
             if let Ok(mut started) = app.state::<Library>().opening.lock() {
@@ -1686,7 +1700,7 @@ pub fn library_cursor(
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point).map_err(|e| e.to_string())?; }
         tauri::PhysicalPosition::new(point.x as f64, point.y as f64)
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     let cursor = window.cursor_position().map_err(|e| e.to_string())?;
     let stick = u8_to_stick(STICK_POSITION.load(Ordering::SeqCst));
     #[allow(unused_mut)]

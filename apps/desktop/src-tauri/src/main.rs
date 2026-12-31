@@ -2,6 +2,8 @@
 mod replay;
 #[cfg(all(test, windows))]
 mod audit_tests;
+#[cfg(target_os = "linux")]
+mod linux;
 mod platform;
 mod permissions;
 mod replay_audio;
@@ -798,6 +800,8 @@ fn prepare_recorder(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
     .build()
     .map_err(|e| e.to_string())?;
     memory_guard::watch_renderer(&window);
+    #[cfg(target_os = "linux")]
+    floating_window::place_recorder(&window)?;
     if visible {
         set_webview_visible(&window, true);
         floating_window::show_passive(&window)?;
@@ -1391,6 +1395,8 @@ fn main() {
     let _ = APP_STARTED.set(std::time::Instant::now());
     // A drag helper never opens the profile, registers shortcuts, or starts audio.
     if let Some(code) = native_drag::helper_entry() { std::process::exit(code); }
+    #[cfg(target_os = "linux")]
+    linux::prepare_environment();
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol(library_media::IMAGE_SCHEME, library_media::serve_image)
         .register_asynchronous_uri_scheme_protocol(wallpaper::SCHEME, wallpaper::serve)
@@ -1398,6 +1404,16 @@ fn main() {
         // A second autostart stays in the tray, but opening Whispera from Start or the
         // desktop while it already runs must show something instead of doing nothing.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            // Desktops without global shortcuts for applications run this command instead.
+            #[cfg(target_os = "linux")]
+            if let Some(value) = args.iter().skip_while(|arg| *arg != "--shortcut").nth(1) {
+                let choosing = app.try_state::<shortcuts::Capture>().is_none_or(|c| c.active.load(Ordering::SeqCst));
+                if let (false, Ok(key)) = (choosing, shortcuts::parse(value)) {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || dispatch_shortcut_pressed(&app, key, None));
+                }
+                return;
+            }
             // At sign-in Windows can start Whispera twice (autostart plus an old
             // Startup shortcut); that duplicate must not open a window.
             let early = APP_STARTED.get().is_none_or(|at| at.elapsed() < std::time::Duration::from_secs(30));
@@ -1443,7 +1459,7 @@ fn main() {
             disable_power_throttling();
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            #[cfg(target_os = "macos")]
+            #[cfg(not(windows))]
             startup::initialize(app.handle()).map_err(std::io::Error::other)?;
             // Set the live window and tray icons explicitly as well as the EXE resource.
             // Windows can otherwise keep the previous icon when the app is upgraded in place.
@@ -1550,7 +1566,10 @@ fn main() {
                 });
             }
             app.manage(tray::TrayMenu::default());
-            tauri::tray::TrayIconBuilder::new()
+            let tray_icon = tauri::tray::TrayIconBuilder::new();
+            #[cfg(target_os = "linux")]
+            let tray_icon = tray_icon.menu(&tray::native_menu(app.handle())?).on_menu_event(|app, event| tray::run(app, event.id().as_ref()));
+            tray_icon
                 .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/perro/32x32.png"))?)
                 .tooltip("Whispera")
                 // Whispera draws its own menu next to the cursor on either click.
@@ -1562,21 +1581,32 @@ fn main() {
                     }
                 })
                 .build(app)?;
-            let reopen_after_update = app
+            let cold_shortcut: Option<String> = if cfg!(target_os = "linux") {
+                std::env::args().skip_while(|arg| arg != "--shortcut").nth(1)
+            } else {
+                None
+            };
+            let setup_complete = app
                 .state::<Store>()
-                .get::<bool>("reopen_settings_after_update")
+                .get::<bool>("setup_complete")
                 .unwrap_or(false);
-            if reopen_after_update {
-                let _ = app
+            let reopen_after_update = if cold_shortcut.is_some() {
+                false
+            } else {
+                let flag = app
                     .state::<Store>()
-                    .put("reopen_settings_after_update", &false);
-            }
+                    .get::<bool>("reopen_settings_after_update")
+                    .unwrap_or(false);
+                if flag {
+                    let _ = app
+                        .state::<Store>()
+                        .put("reopen_settings_after_update", &false);
+                }
+                flag
+            };
             if reopen_after_update
                 || std::env::args().any(|arg| arg == "--settings")
-                || !app
-                    .state::<Store>()
-                    .get::<bool>("setup_complete")
-                    .unwrap_or(false)
+                || !setup_complete
             {
                 if let Some(window) = app.get_webview_window("main") {
                     set_webview_visible(&window, true);
@@ -1601,6 +1631,16 @@ fn main() {
                     })
                     .await;
                 });
+            }
+            if setup_complete {
+                if let Some(value) = cold_shortcut {
+                    if let Ok(key) = shortcuts::parse(&value) {
+                        let app = app.handle().clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            dispatch_shortcut_pressed(&app, key, None);
+                        });
+                    }
+                }
             }
             memory_guard::start(app.handle());
             Ok(())

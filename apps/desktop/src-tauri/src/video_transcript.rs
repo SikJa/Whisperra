@@ -460,7 +460,7 @@ fn run(app: &tauri::AppHandle, video: &Path) -> Result<(), String> {
                 library::suppress_clipboard(app);
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         {
             validate_files(&files)?;
             let expected = vec![vec![video.to_string_lossy().into_owned()], shared_original];
@@ -555,7 +555,7 @@ pub(crate) fn write_open(files: &[String], _text: &str) -> Result<(), String> {
         clipboard_win::raw::empty().map_err(|e| e.to_string())?;
         clipboard_win::raw::set_file_list(files).map_err(|e| e.to_string())?;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     { library::clipboard::write_files(files, None)?; }
     // File paste targets may prefer CF_UNICODETEXT over CF_HDROP. Keep the
     // transcript in the TXT attachment; explicit "copy text" remains separate.
@@ -588,7 +588,7 @@ fn copy_shared_files(app: &tauri::AppHandle, files: &[String], text: &str) -> Re
     }
     #[cfg(windows)]
     library::suppress_clipboard(app);
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     {
         validate_files(files)?;
         let sequence = library::clipboard::write_files(files, None)?;
@@ -600,7 +600,9 @@ fn copy_shared_files(app: &tauri::AppHandle, files: &[String], text: &str) -> Re
 // Export durable, physical files for clipboard and external drag recipients.
 // This also avoids MSIX AppData virtualization on Windows. macOS uses Movies.
 pub(crate) fn share_files(app: &tauri::AppHandle, files: &[String]) -> Result<Vec<String>, String> {
-    let root = app.path().video_dir().map_err(|e| e.to_string())?
+    let root = app.path().video_dir()
+        // Minimal Linux desktops have no XDG user folders.
+        .or_else(|_| app.path().home_dir().map(|home| home.join("Videos"))).map_err(|e| e.to_string())?
         .join("Whispera").join("Compartir");
     share_files_at(&root, files)
 }
@@ -1220,9 +1222,7 @@ mod tests {
         let root = root();
         let pcm = root.join("microphone.pcm");
         fs::write(&pcm, vec![0u8; 96000]).unwrap();
-        let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
-            "../node_modules/ffmpeg-static/ffmpeg.exe"
-        } else { "../node_modules/ffmpeg-static/ffmpeg" });
+        let binary = crate::screen::test_ffmpeg();
         prepare(&binary, &pcm, 48000, 1).unwrap();
         let wave = root.join("speech-0000.wav");
         let reader = hound::WavReader::open(wave).unwrap();
@@ -1240,11 +1240,7 @@ mod tests {
 
         let root = root();
         let video = root.join("silent-video.mp4");
-        let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
-            "../node_modules/ffmpeg-static/ffmpeg.exe"
-        } else {
-            "../node_modules/ffmpeg-static/ffmpeg"
-        });
+        let binary = crate::screen::test_ffmpeg();
         let mut command = crate::replay::command(&binary);
         command
             .args([

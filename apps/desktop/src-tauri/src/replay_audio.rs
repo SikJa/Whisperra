@@ -1,4 +1,5 @@
 //! Bounded PCM history for the optional replay audio. Nothing runs when audio is off.
+#[cfg(windows)]
 use cpal::traits::{DeviceTrait,HostTrait,StreamTrait};
 use std::{collections::VecDeque,sync::{Arc,Mutex},time::{Duration,Instant}};
 
@@ -7,8 +8,8 @@ struct History { blocks:VecDeque<Block>, error:String }
 pub struct Audio {
     #[cfg(windows)]
     _stream:cpal::Stream,
-    #[cfg(target_os="macos")]
-    _stream:crate::screen_capture::macos::AudioStream,
+    #[cfg(not(windows))]
+    _stream:crate::screen_capture::native::AudioStream,
     history:Arc<Mutex<History>>,
     pub rate:u32,
     pub channels:u16,
@@ -45,11 +46,11 @@ impl Audio {
         stream.play().map_err(|e|e.to_string())?;
         Ok(Self{_stream:stream,history,rate:cfg.sample_rate.0,channels:cfg.channels})
     }
-    #[cfg(target_os="macos")]
+    #[cfg(not(windows))]
     pub fn new(system:bool,seconds:u32)->Result<Self,String>{
         let history=Arc::new(Mutex::new(History{blocks:VecDeque::new(),error:String::new()}));
         let target=history.clone();let keep=Duration::from_secs(seconds as u64+4);
-        let stream=crate::screen_capture::macos::AudioStream::new(system,Box::new(move |end,samples|{
+        let stream=crate::screen_capture::native::AudioStream::new(system,Box::new(move |end,samples|{
             if let Ok(mut history)=target.lock(){
                 history.blocks.push_back(Block{end,samples});
                 while history.blocks.front().is_some_and(|block|end.saturating_duration_since(block.end)>keep){history.blocks.pop_front();}
@@ -58,7 +59,7 @@ impl Audio {
         Ok(Self{_stream:stream,history,rate:48000,channels:2})
     }
     pub fn error(&self)->String{
-        #[cfg(target_os="macos")]
+        #[cfg(not(windows))]
         if let Err(error)=self._stream.error(){return error;}
         self.history.lock().map(|history|history.error.clone()).unwrap_or_else(|_|"Audio ocupado".into())
     }

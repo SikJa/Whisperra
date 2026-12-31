@@ -10,7 +10,7 @@ import HotkeyInput from './HotkeyInput';
 import { formatHotkey } from './hotkey-capture';
 import { LocalEngine } from './LocalEngine';
 import MacPermissions from './MacPermissions';
-import { credentialStore, isMac, systemName } from './platform';
+import { credentialStore, isLinux, isMac, systemName } from './platform';
 
 type Info = { complete: boolean; startup: boolean; microphone: string | null };
 export function SetupGate({ children }: { children: React.ReactNode }) {
@@ -65,7 +65,7 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
   const labels = [t('Privacidad', 'Privacy'), t('Motor', 'Engine'), t('Preferencias', 'Preferences'), t('Listo', 'Ready')];
   const where = isMac ? t('esta Mac', 'this Mac') : t('esta PC', 'this PC');
   const tray = isMac ? t('la barra de menús', 'the menu bar') : t('la bandeja', 'the tray');
-  const store = isMac ? t('el Keychain de macOS', 'macOS Keychain') : t('el almacén de credenciales de Windows', 'Windows Credential Manager');
+  const store = isMac ? t('el Keychain de macOS', 'macOS Keychain') : isLinux ? t('el llavero del sistema', 'the system keyring') : t('el almacén de credenciales de Windows', 'Windows Credential Manager');
   return <main className="setup-shell" lang={lang}>
     <header className="setup-head">
       <img src="/cristal/64x64.png" alt="" width="32" height="32" />
@@ -97,7 +97,7 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
             <input id="setup-key" type="password" autoComplete="off" spellCheck={false} value={key} onChange={e => setKey(e.target.value)} placeholder="gsk_..." />
             <button className="setup-secondary" disabled={busy || !key.trim() || !api.native} onClick={() => void run(async () => { await invoke('validate_key', { key }); setKey(''); setConfigured(true); })}>{configured ? t('Actualizar clave', 'Update key') : t('Validar y guardar', 'Validate and save')}</button>
           </div>
-          <p className="setup-quiet">{configured ? <><Check size={14} /> {t(`Clave guardada en ${credentialStore}`, isMac ? 'Key saved in macOS Keychain' : 'Key saved in Windows')}</> : t('La comprobación consulta los modelos disponibles; no envía audio.', 'Validation checks available models; it does not send audio.')}</p>
+          <p className="setup-quiet">{configured ? <><Check size={14} /> {t(`Clave guardada en ${credentialStore}`, isMac ? 'Key saved in macOS Keychain' : `Key saved in ${isLinux ? 'the system keyring' : 'Windows'}`)}</> : t('La comprobación consulta los modelos disponibles; no envía audio.', 'Validation checks available models; it does not send audio.')}</p>
           <GroqKeyGuide lang={lang} />
           {!api.native && <p className="setup-quiet">{t('Vista previa: las claves solo se introducen en la app instalada.', 'Preview: enter keys only in the installed app.')}</p>}
         </div>}
@@ -115,7 +115,7 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
         <label htmlFor="setup-language">{t('Idioma del audio', 'Audio language')}</label>
         <WhisperaSelect id="setup-language" label="Idioma del audio" value={settings.language} onChange={language=>setSettings({...settings,language})} options={[{value:'es',label:'Español'},{value:'en',label:'English'},{value:'pt',label:'Português'},{value:'auto',label:'Auto'}]}/>
         <label className="setup-check"><input type="checkbox" checked={settings.autoPaste} onChange={e => setSettings({ ...settings, autoPaste: e.target.checked })} />{t('Pegar al terminar en la ventana original', 'Paste into the original window when finished')}</label>
-        <label className="setup-check"><input type="checkbox" checked={info?.startup ?? false} onChange={e => setInfo({ complete: false, microphone: info?.microphone ?? null, startup: e.target.checked })} />{t(isMac ? 'Iniciar con macOS, oculto en la barra de menús' : 'Iniciar con Windows, oculto en bandeja', isMac ? 'Start with macOS, hidden in the menu bar' : 'Start with Windows, hidden in the tray')}</label>
+        <label className="setup-check"><input type="checkbox" checked={info?.startup ?? false} onChange={e => setInfo({ complete: false, microphone: info?.microphone ?? null, startup: e.target.checked })} />{t(isMac ? 'Iniciar con macOS, oculto en la barra de menús' : `Iniciar con ${systemName}, oculto en bandeja`, isMac ? 'Start with macOS, hidden in the menu bar' : `Start with ${systemName}, hidden in the tray`)}</label>
       </>}
       {step === 3 && <>
         <h1>{t('Listo para dictar', 'Ready to dictate')}</h1>

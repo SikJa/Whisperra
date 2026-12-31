@@ -145,7 +145,7 @@ pub(crate) struct Region {
     pub width: u32,
     pub height: u32,
     #[cfg(target_os = "macos")]
-    pub display: Option<crate::screen_capture::macos::Display>,
+    pub display: Option<crate::screen_capture::native::Display>,
 }
 fn region(
     rect: Rect,
@@ -183,20 +183,60 @@ fn region(
         ..Default::default()
     })
 }
-pub(crate) fn ffmpeg(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let name = if cfg!(target_os = "macos") { "ffmpeg" } else { "ffmpeg.exe" };
-    let path = if cfg!(debug_assertions) {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../node_modules/ffmpeg-static").join(name)
-    } else {
-        app.path()
-            .resource_dir()
-            .map_err(|e| e.to_string())?
-            .join("bin").join(name)
-    };
-    if !path.is_file() {
-        return Err("Falta el motor de video. Ejecuta npm ci antes de compilar.".into());
+#[cfg(any(target_os = "linux", test))]
+fn find_in_path(program: &str, path_var: Option<std::ffi::OsString>, fallback: &str) -> PathBuf {
+    if let Some(paths) = path_var {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(program);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
     }
-    Ok(path)
+    PathBuf::from(fallback)
+}
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn linux_ffmpeg() -> PathBuf {
+    find_in_path("ffmpeg", std::env::var_os("PATH"), "/usr/bin/ffmpeg")
+}
+#[cfg(test)]
+pub(crate) fn test_ffmpeg() -> PathBuf {
+    if cfg!(target_os = "linux") {
+        linux_ffmpeg()
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../node_modules/ffmpeg-static")
+            .join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" })
+    }
+}
+pub(crate) fn ffmpeg(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    // The static Linux build crashes in its concat demuxer: use the distribution's
+    // ffmpeg from PATH (supporting NixOS, Fedora, Flatpak, custom installs and /usr/bin).
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        let path = linux_ffmpeg();
+        if !path.is_file() {
+            return Err("Falta FFmpeg en el sistema. Instala el paquete ffmpeg.".into());
+        }
+        return Ok(path);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let path = if cfg!(debug_assertions) {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../node_modules/ffmpeg-static").join(name)
+        } else {
+            app.path()
+                .resource_dir()
+                .map_err(|e| e.to_string())?
+                .join("bin").join(name)
+        };
+        if !path.is_file() {
+            return Err("Falta el motor de video. Ejecuta npm ci antes de compilar.".into());
+        }
+        Ok(path)
+    }
 }
 /// The bundled FFmpeg is ~80 MB: a cold launch (disk read plus antivirus scan)
 /// measured 2.4 s versus 80 ms warm. Load it while the user is still selecting
@@ -220,8 +260,8 @@ pub(crate) fn command(binary: &Path) -> Command {
     cmd
 }
 pub(crate) fn place_window(window: &tauri::WebviewWindow, region: Region) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    { crate::screen_capture::macos::place(window, region, true) }
+    #[cfg(not(windows))]
+    { crate::screen_capture::native::place(window, region, true) }
     // One SetWindowPos moves and resizes together: separate set_position and set_size
     // calls made the WebView lay out twice and showed the window jumping in between.
     #[cfg(windows)]
@@ -267,7 +307,7 @@ fn hide_selectors(app: &tauri::AppHandle, screen: &Screen) {
     for (label, window) in app.webview_windows() {
         if label.starts_with(if screen.secondary {"image-select-"} else {"screen-select-"}) ||
             label.starts_with(if screen.secondary {"image-freeze-"} else {"screen-freeze-"}) {
-            let _ = window.set_ignore_cursor_events(true);
+            let _ = crate::floating_window::click_through(&window, true);
             let _ = session::emit_window(&window,"screen-hide", ());
             if label.contains("-freeze-") {
                 // A hidden webview keeps its last frame and shows it again on the next
@@ -416,14 +456,14 @@ pub async fn screen_escape(app: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub(crate) fn protect(window: &tauri::WebviewWindow) -> Result<(), String> {
     window.set_content_protected(true).map_err(|e| e.to_string())?;
-    crate::screen_capture::macos::window_action(window, 0, None)?;
+    crate::screen_capture::native::window_action(window, 0, None)?;
     let label=window.label();
     let base=if label.starts_with("image-"){10}else{0};
     let layer=if label.contains("-freeze-"){0}else if label.ends_with("-ink"){1}else if label.contains("-select-"){2}else if label.ends_with("-tools"){3}else{4};
-    crate::screen_capture::macos::window_action(window,20+base+layer,None)
+    crate::screen_capture::native::window_action(window,20+base+layer,None)
 }
 /// Windows 11 paints a dark accent border around a focused borderless window,
 /// even a transparent one. The capture draws its own handles, so remove it.
@@ -439,10 +479,10 @@ pub(crate) fn hide_border(window: &tauri::WebviewWindow) {
 }
 #[cfg(not(windows))]
 pub(crate) fn hide_border(_window: &tauri::WebviewWindow) {}
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub(crate) fn unprotect(window: &tauri::WebviewWindow) -> Result<(), String> {
     window.set_content_protected(false).map_err(|e| e.to_string())?;
-    crate::screen_capture::macos::window_action(window, 4, None)
+    crate::screen_capture::native::window_action(window, 4, None)
 }
 #[cfg(windows)]
 pub(crate) fn unprotect(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -487,8 +527,7 @@ pub(crate) fn protect(window: &tauri::WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 fn show_indicator(window: &tauri::WebviewWindow, rect: Rect, kind: &str) -> Result<(), String> {
-    window
-        .set_ignore_cursor_events(true)
+    crate::floating_window::click_through(&window, true)
         .map_err(|e| e.to_string())?;
     window.set_focusable(false).map_err(|e| e.to_string())?;
     // Keep the existing transparent document and window on screen. Navigating
@@ -699,6 +738,8 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str, _press: Op
         let phase = screen.state.lock().map_err(|_| "Estado ocupado")?.phase.clone();
         return Err(format!("Ya hay una grabacion o seleccion de pantalla (estado: {phase})"));
     }
+    #[cfg(target_os = "linux")]
+    if kind == "video" { crate::screen_capture::native::require_video(app)?; }
     crate::library::hide(app)?;
     if kind != "image" {
         crate::replay::remember_encoder_cache(app);
@@ -725,8 +766,8 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str, _press: Op
         if kind == "image" {
             let mut regions=Vec::new();
             for monitor in monitors.iter() {
-                #[cfg(target_os = "macos")]
-                let region = crate::screen_capture::macos::monitor_region(monitor)?;
+                #[cfg(not(windows))]
+                let region = crate::screen_capture::native::monitor_region(monitor)?;
                 regions.push(region);
             }
             // Freeze every monitor at once: one after another, each waited for its own
@@ -763,8 +804,7 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str, _press: Op
             let window = selector_window(app, &label)?;
             set_frame_region(&window, None)?;
             window.set_focusable(true).map_err(|e| e.to_string())?;
-            window
-                .set_ignore_cursor_events(false)
+            crate::floating_window::click_through(&window, false)
                 .map_err(|e| e.to_string())?;
             protect(&window)?;
             #[cfg(windows)]
@@ -777,8 +817,8 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str, _press: Op
             };
             #[cfg(windows)]
             place_window(&window, monitor_region)?;
-            #[cfg(target_os = "macos")]
-            place_window(&window, crate::screen_capture::macos::monitor_region(monitor)?)?;
+            #[cfg(not(windows))]
+            place_window(&window, crate::screen_capture::native::monitor_region(monitor)?)?;
             session::emit_window(&window,"screen-reset", kind)
                 .map_err(|e| e.to_string())?;
             if kind=="image" {
@@ -786,11 +826,11 @@ fn select_locked(app: &tauri::AppHandle, screen: &Screen, kind: &str, _press: Op
                 #[cfg(windows)]
                 crate::screen_editor::freeze_order(&frozen,false)?;
                 frozen.set_focusable(false).map_err(|e|e.to_string())?;
-                frozen.set_ignore_cursor_events(false).map_err(|e|e.to_string())?;
+                crate::floating_window::click_through(&frozen, false).map_err(|e|e.to_string())?;
                 #[cfg(windows)]
                 place_window(&frozen, monitor_region)?;
-                #[cfg(target_os = "macos")]
-                place_window(&frozen, crate::screen_capture::macos::monitor_region(monitor)?)?;
+                #[cfg(not(windows))]
+                place_window(&frozen, crate::screen_capture::native::monitor_region(monitor)?)?;
                 protect(&frozen)?;
                 session::emit_window(&frozen,"screen-frozen-reset",screen.frozen_generation.load(Ordering::SeqCst)).map_err(|e|e.to_string())?;
             }
@@ -1830,12 +1870,12 @@ pub(crate) fn configure_video_overlay_input(
                     VideoOverlayInput::Passthrough => unsafe {
                         // Clear region FIRST so WS_EX_LAYERED never combines with SetWindowRgn.
                         SetWindowRgn(hwnd, None, false);
-                        let _ = clone.set_ignore_cursor_events(true);
+                        let _ = crate::floating_window::click_through(&clone, true);
                         let _ = clone.set_focusable(false);
                     },
                     VideoOverlayInput::Ring(rect, monitor_logical) => unsafe {
                         // Remove WS_EX_LAYERED FIRST before applying a ring region.
-                        let _ = clone.set_ignore_cursor_events(false);
+                        let _ = crate::floating_window::click_through(&clone, false);
                         let _ = clone.set_focusable(false);
                         let geom = ring_region_parts(rect, monitor_logical, dpi);
                         let outer = if geom.round_radius > 0 {
@@ -1875,7 +1915,7 @@ pub(crate) fn configure_video_overlay_input(
                     },
                     VideoOverlayInput::Solid(rect) => unsafe {
                         // Remove WS_EX_LAYERED FIRST before applying the solid capture region.
-                        let _ = clone.set_ignore_cursor_events(false);
+                        let _ = crate::floating_window::click_through(&clone, false);
                         let pad = 4.0;
                         let solid = CreateRectRgn(
                             ((rect.x - pad) * dpi).floor() as i32,
@@ -1893,30 +1933,30 @@ pub(crate) fn configure_video_overlay_input(
             })
             .map_err(|e| e.to_string())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     {
         match mode {
             VideoOverlayInput::Passthrough => {
-                window.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
+                crate::floating_window::click_through(&window, true).map_err(|e| e.to_string())?;
                 window.set_focusable(false).map_err(|e| e.to_string())
             }
             VideoOverlayInput::Ring(rect, _) => {
-                window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+                crate::floating_window::click_through(&window, false).map_err(|e| e.to_string())?;
                 window.set_focusable(false).map_err(|e| e.to_string())?;
                 set_frame_region(window, Some(rect))
             }
             VideoOverlayInput::Solid(_) => {
                 set_frame_region(window, None)?;
-                window.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+                crate::floating_window::click_through(&window, false).map_err(|e| e.to_string())?;
                 window.set_focusable(true).map_err(|e| e.to_string())?;
                 window.set_focus().map_err(|e| e.to_string())
             }
         }
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub(crate) fn set_frame_region(window: &tauri::WebviewWindow, rect: Option<Rect>) -> Result<(), String> {
-    crate::screen_capture::macos::window_action(window, if rect.is_some() { 3 } else { 2 }, rect)
+    crate::screen_capture::native::window_action(window, if rect.is_some() { 3 } else { 2 }, rect)
 }
 #[cfg(windows)]
 pub(crate) fn set_frame_region(window: &tauri::WebviewWindow, rect: Option<Rect>) -> Result<(), String> {
@@ -2008,8 +2048,8 @@ pub async fn screen_resize_region(app: tauri::AppHandle, window: tauri::WebviewW
         let ctx=crate::screen_editor::context_for(&app,window.label()).ok_or("Captura no disponible")?;
         if ctx.id!=id||ctx.source_label!=window.label(){return Err("La captura ya termino".into());}
         let next=region(rect,ctx.scale,window.inner_position().map_err(|e|e.to_string())?,window.inner_size().map_err(|e|e.to_string())?)?;
-        #[cfg(target_os = "macos")]
-        let next=crate::screen_capture::macos::bind(&window,next)?;
+        #[cfg(not(windows))]
+        let next=crate::screen_capture::native::bind(&window,next)?;
         let phase=screen.state.lock().map_err(|_|"Estado ocupado")?.phase.clone();
         let bytes=if ctx.kind=="image" {
             if phase!="editing"{return Err("La captura ya termino".into());}
@@ -2197,13 +2237,13 @@ pub async fn screen_start(
             window.inner_position().map_err(|e| e.to_string())?,
             window.inner_size().map_err(|e| e.to_string())?,
         )?;
-        #[cfg(target_os = "macos")]
-        let region = crate::screen_capture::macos::bind(&window, region)?;
+        #[cfg(not(windows))]
+        let region = crate::screen_capture::native::bind(&window, region)?;
         let kind = screen.kind.lock().map_err(|_| "Estado ocupado")?.clone();
         let editor_started=Instant::now();
         for (label, other) in app.webview_windows() {
             if label.starts_with(if screen.secondary {"image-select-"} else {"screen-select-"}) && label != window.label() {
-                let _ = other.set_ignore_cursor_events(true);
+                let _ = crate::floating_window::click_through(&other, true);
                 let _ = other.hide();
             }
         }
@@ -2604,14 +2644,16 @@ pub fn screen_reveal(screen: State<Screen>) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     Command::new("/usr/bin/open").args(["-R", &path]).spawn().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    crate::platform::reveal_path(Path::new(&path))?;
     Ok(())
 }
 
 struct AudioTrack {
     #[cfg(windows)]
     _stream: cpal::Stream,
-    #[cfg(target_os = "macos")]
-    _stream: Option<crate::screen_capture::macos::AudioStream>,
+    #[cfg(not(windows))]
+    _stream: Option<crate::screen_capture::native::AudioStream>,
     rx: mpsc::Receiver<(Instant, Vec<i16>)>,
     file: File,
     path: PathBuf,
@@ -2730,13 +2772,13 @@ impl AudioTrack {
             scratch: Vec::with_capacity(8192),
         })
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     fn new(system: bool, dir: &Path) -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel(AUDIO_QUEUE);
         let fault = Arc::new(Mutex::new(String::new()));
         let dropped = Arc::new(AtomicU64::new(0));
         let callback_dropped = dropped.clone();
-        let stream = crate::screen_capture::macos::AudioStream::new(system, Box::new(move |time, values| {
+        let stream = crate::screen_capture::native::AudioStream::new(system, Box::new(move |time, values| {
             if tx.try_send((time, values)).is_err() { callback_dropped.fetch_add(1, Ordering::Relaxed); }
         }))?;
         let path = dir.join(if system { "system.pcm" } else { "microphone.pcm" });
@@ -2757,7 +2799,7 @@ impl AudioTrack {
         Ok(())
     }
     fn drain(&mut self, start: Instant) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         if let Some(stream) = &self._stream { stream.error()?; }
         let error = self.fault.lock().map_err(|_| "Audio ocupado")?.clone();
         if !error.is_empty() {
@@ -2779,7 +2821,7 @@ impl AudioTrack {
     fn finish(&mut self, start: Instant, seconds: f64) -> Result<(), String> {
         #[cfg(windows)]
         self._stream.pause().map_err(|e| e.to_string())?;
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         { self._stream.take(); }
         self.drain(start)?;
         let lost = self.dropped.load(Ordering::Relaxed);
@@ -3351,7 +3393,7 @@ fn record(
         let fits=|side:u32|(256..=4096).contains(&side);
         if fits(output_size.0)&&fits(output_size.1) {crate::replay::hardware_encoder(&binary).ok()} else {None}
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     let hardware: Option<String> = None;
     #[cfg(target_os = "macos")]
     let capture_size = macos_video_size(region.width, region.height);
@@ -3506,6 +3548,17 @@ fn record(
             "1",
         ]);
     }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (encoder, use_dda, allow_zero_copy);
+        // Realtime preset: large screens must not starve the desktop being recorded.
+        let preset = if output_size.0 as u64 * output_size.1 as u64 > 2_000_000 { "ultrafast" } else { "veryfast" };
+        capture_command.args(["-hide_banner", "-loglevel", "error", "-y", "-use_wallclock_as_timestamps", "1"])
+            .args(crate::screen_capture::native::x11grab_input(region.x, region.y, region.width, region.height)?)
+            .args(["-an", "-vf", &format!("pad={}:{},setpts=PTS-STARTPTS", output_size.0, output_size.1),
+                "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-bf", "0", "-fps_mode", "cfr", "-r", "30", "-flush_packets", "1"]);
+    }
     capture_command.args([
         "-stats_enc_pre", "pipe:1", "-stats_enc_pre_fmt", "frame {n}",
         "-stats_mux_pre", "pipe:1", "-stats_mux_pre_fmt", "packet {n}",
@@ -3565,7 +3618,7 @@ fn record(
         }
     };
     #[cfg(target_os = "macos")]
-    let mut native_video = crate::screen_capture::macos::Video::start(region, capture_size,
+    let mut native_video = crate::screen_capture::native::Video::start(region, capture_size,
         encoder.child.stdin.take().ok_or("No se pudo abrir el codificador")?)?;
     // On Windows try ddagrab + NVENC zero-copy first (when eligible), falling back
     // to ddagrab + hwdownload, then gdigrab + hardware, and finally gdigrab + libx264.
@@ -3726,6 +3779,8 @@ fn record(
     };
     #[cfg(target_os = "macos")]
     let started = { let _ = launched; native_video.started };
+    #[cfg(target_os = "linux")]
+    let started = timing.frame.or(timing.packet).unwrap_or(launched);
     *state.lock().map_err(|_| "Estado ocupado")? = Status {
         phase: "recording".into(),
         seconds: elapsed,
@@ -3926,7 +3981,7 @@ mod tests {
     }
     #[test]
     fn failed_session_is_rebuilt_with_audio_and_speech_from_its_originals() {
-        let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../node_modules/ffmpeg-static").join(if cfg!(target_os = "macos") { "ffmpeg" } else { "ffmpeg.exe" });
+        let binary = test_ffmpeg();
         let session = std::env::temp_dir().join(format!("whispera-recover-{}", uuid::Uuid::new_v4()));
         let run = |args: &[&str], output: &Path| {
             assert!(command(&binary).args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).arg(output).status().unwrap().success());
@@ -4173,8 +4228,7 @@ mod tests {
     }
     #[test]
     fn countdown_filter_discards_red_frames_before_the_first_blue_frame() {
-        let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../node_modules/ffmpeg-static")
-            .join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+        let binary = test_ffmpeg();
         let epoch = 1_800_000_000_000_000u64;
         // The last red frame is at 466667 us, before the 475000 us cutoff,
         // even though it can round to the same encoder tick.
@@ -4456,5 +4510,22 @@ mod tests {
             GetClientRect(hwnd.0, &mut client).unwrap();
             assert_eq!((client.right - client.left, client.bottom - client.top), (400, 300));
         }
+    }
+    #[test]
+    fn find_in_path_resolves_custom_dirs_and_falls_back() {
+        let root = std::env::temp_dir().join(format!("whispera-path-{}", uuid::Uuid::new_v4()));
+        let missing = root.join("missing");
+        let bin = root.join("sw/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("ffmpeg");
+        fs::write(&fake, b"").unwrap();
+        let joined = std::env::join_paths([&missing, &bin]).unwrap();
+        assert_eq!(find_in_path("ffmpeg", Some(joined), "/usr/bin/ffmpeg"), fake);
+        assert_eq!(
+            find_in_path("ffmpeg", Some(std::env::join_paths([&missing]).unwrap()), "/usr/bin/ffmpeg"),
+            PathBuf::from("/usr/bin/ffmpeg")
+        );
+        assert_eq!(find_in_path("ffmpeg", None, "/usr/bin/ffmpeg"), PathBuf::from("/usr/bin/ffmpeg"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

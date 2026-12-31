@@ -39,6 +39,15 @@ pub fn database_path() -> Result<PathBuf, String> {
     Ok(directory.join("desktop").join("whispera.sqlite"))
 }
 
+#[cfg(target_os = "linux")]
+pub fn database_path() -> Result<PathBuf, String> {
+    // The XDG specification ignores relative values.
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .ok_or("No se pudo localizar la carpeta personal")?;
+    Ok(data.join("whispera").join("desktop").join("whispera.sqlite"))
+}
+
 /// Isolated QA runs point this at an empty folder so they never touch the
 /// user's settings, history or library.
 const PROFILE_OVERRIDE: &str = "WHISPERA_PROFILE_DIR";

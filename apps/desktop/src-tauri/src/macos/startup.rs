@@ -1,4 +1,5 @@
-//! The installed autostart plugin owns LaunchAgent registration on macOS.
+//! The installed autostart plugin owns the LaunchAgent on macOS and the autostart
+//! .desktop entry on Linux.
 use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 use tauri_plugin_autostart::AutoLaunchManager;
@@ -35,13 +36,13 @@ fn access(refresh: bool, operation: Option<bool>) -> Result<bool, String> {
             } else {
                 manager.disable()
             }
-            .map_err(|e| format!("macOS no pudo cambiar el inicio automatico: {e}"))?;
+            .map_err(|e| format!("El sistema no pudo cambiar el inicio automatico: {e}"))?;
         }
         let actual = manager
             .is_enabled()
             .map_err(|e| format!("No se pudo consultar el inicio automatico: {e}"))?;
         if operation.is_some_and(|requested| requested != actual) {
-            return Err("macOS no confirmo el cambio del inicio automatico".into());
+            return Err("El sistema no confirmo el cambio del inicio automatico".into());
         }
         Ok(actual)
     })();

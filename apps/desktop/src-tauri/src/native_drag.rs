@@ -39,6 +39,10 @@ pub fn release_source_capture(window:&tauri::WebviewWindow)->Result<(),String> {
     }).map_err(|e|e.to_string())?;
     receive.recv_timeout(Duration::from_secs(5)).map_err(|_|"No respondió el inicio del arrastre".to_string())?
 }
+#[cfg(target_os = "linux")]
+pub fn button_down() -> bool {
+    crate::linux::x11::display().is_ok_and(|display| display.button_down())
+}
 #[cfg(target_os = "macos")]
 pub fn button_down() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -149,13 +153,12 @@ fn helper() -> Result<(), String> {
     drag::start_drag(&window, drag::DragItem::Files(request.files), drag::Image::Raw(request.preview), |_, _| {}, Default::default()).map_err(|e| e.to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub fn helper_entry() -> Option<i32> { None }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub fn run(window: tauri::WebviewWindow, files: Vec<PathBuf>, preview: Vec<u8>, permit: Permit) -> Result<(), String> {
-    extern "C" { fn pthread_main_np() -> i32; }
-    if unsafe { pthread_main_np() } != 0 {
+    if crate::lifecycle::on_main_thread() {
         return Err("El arrastre debe prepararse fuera del hilo principal".into());
     }
     if files.is_empty() || files.len() > 20 || files.iter().any(|f| !f.is_file()) || preview.len() > 1_000_000 {
@@ -177,6 +180,8 @@ pub fn run(window: tauri::WebviewWindow, files: Vec<PathBuf>, preview: Vec<u8>, 
             // substitute the Windows helper or an HTML-only dataTransfer.
             let completed = done.clone();
             let active = std::sync::Mutex::new(Some(permit));
+            #[cfg(target_os = "linux")]
+            let window = window.gtk_window().map_err(|e| e.to_string())?;
             drag::start_drag(&window, drag::DragItem::Files(files), drag::Image::Raw(preview), move |_, _| {
                 if let Ok(mut active) = active.lock() { drop(active.take()); }
                 let _ = completed.send(Ok(()));

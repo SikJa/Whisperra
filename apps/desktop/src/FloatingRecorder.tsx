@@ -171,12 +171,14 @@ export default function FloatingRecorder() {
   }, []);
   useEffect(() => {
     let disposed = false; let refreshed = 0; let phase = 'idle';
+    // A window created by the first dictation has nothing cached and draws nothing without settings.
+    let loaded = readCachedSettings() !== undefined;
     const active = () => phase === 'recording' || phase === 'paused' || phase === 'processing';
     async function poll() {
       try {
         if (native) { const value = await invoke<State>('recording_state'); phase = value.phase; if (!disposed) setState(previous=>shallowEqual(previous,value)?previous:value); }
         // Settings only change from Configuración: never re-read them every tick while dictating.
-        if (!active() && Date.now() - refreshed > 1500) { const value = await readSettings(); if (!disposed) { cacheSettings(value); setSettings(previous=>shallowEqual(previous,value)?previous:value); } refreshed = Date.now(); }
+        if (!loaded || (!active() && Date.now() - refreshed > 1500)) { const value = await readSettings(); if (!disposed) { cacheSettings(value); setSettings(previous=>shallowEqual(previous,value)?previous:value); } refreshed = Date.now(); loaded = true; }
       } catch (e) { if (!disposed) setError(String(e)); }
     }
     // Fast ticks only while the timer/progress is moving; Rust pushes every phase change
