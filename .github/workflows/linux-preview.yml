@@ -1,0 +1,83 @@
+name: Linux preview (.deb)
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-preview-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # Never tune ggml to the CI runner's CPU: keep builds portable across x86-64 AVX2 machines.
+  TRANSCRIBE_CMAKE_ARGS: -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            cmake \
+            libclang-dev \
+            libasound2-dev \
+            libvulkan-dev \
+            glslc \
+            ffmpeg \
+            pulseaudio-utils \
+            libglib2.0-bin \
+            xdg-utils \
+            libx11-dev \
+            libxfixes-dev \
+            libxtst-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: linux-x64
+          cache-on-failure: true
+      - name: Check source privacy
+        run: node scripts/check-source.mjs
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Install clipboard renderer dependencies (no Electron download)
+        working-directory: apps/desktop/vendor/edge-drop
+        run: npm ci --ignore-scripts
+      - name: Build frontend
+        working-directory: apps/desktop
+        run: npm run build
+      - name: Rust unit tests (release, locked)
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --release --locked -- --test-threads=1
+      - name: Build Debian package (.deb)
+        working-directory: apps/desktop
+        run: npm run tauri build -- --bundles deb --ci
+      - name: Checksums
+        working-directory: apps/desktop/src-tauri/target/release/bundle/deb
+        run: sha256sum *.deb > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whispera-linux-x64-deb
+          path: apps/desktop/src-tauri/target/release/bundle/deb/
+          if-no-files-found: error
+          retention-days: 14

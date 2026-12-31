@@ -1,2 +1,2 @@
-Whisperra renovada: Ajustes nuevos, píldora con texto en vivo, Claude y Codex por suscripción y transcripción de videos.
-En esta versión: videos sin cortes de audio, píldora más nítida con lupa, menos consumo al minimizar y actualizaciones corregidas.
+Nuevo motor local TinyASR en CPU (~35 MB, texto en vivo sin GPU), hojas de la grabadora sin recortes y soporte preliminar de Linux.
+También actualizamos los enlaces y el actualizador a SikJa/Whisperra manteniendo compatibilidad con versiones anteriores.
