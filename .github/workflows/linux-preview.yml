@@ -42,7 +42,9 @@ jobs:
             libclang-dev \
             libasound2-dev \
             libvulkan-dev \
+            spirv-headers \
             glslc \
+            glslang-tools \
             ffmpeg \
             pulseaudio-utils \
             libglib2.0-bin \

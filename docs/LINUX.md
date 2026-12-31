@@ -36,7 +36,7 @@ a `~/.local/share/whispera`.
 ## Compilar
 
 Necesitás Node, Rust y los [requisitos de Tauri](https://v2.tauri.app/start/prerequisites/#linux), además de
-`cmake`, `libclang-dev`, `libasound2-dev`, `libvulkan-dev` y `glslc`.
+`cmake`, `libclang-dev`, `libasound2-dev`, `libvulkan-dev`, `spirv-headers` y `glslc`.
 
 ```bash
 cd apps/desktop
