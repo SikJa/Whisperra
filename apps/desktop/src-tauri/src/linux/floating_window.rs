@@ -42,7 +42,7 @@ pub fn place_recorder(window: &tauri::WebviewWindow) -> Result<(), String> {
     )).map_err(error)
 }
 pub fn click_through(window: &tauri::WebviewWindow, enabled: bool) -> tauri::Result<()> {
-    let apply = |native: &gtk::ApplicationWindow| {
+    let apply = move |native: &gtk::ApplicationWindow| {
         let nothing = gtk::cairo::Region::create();
         native.input_shape_combine_region(enabled.then_some(&nothing));
     };
