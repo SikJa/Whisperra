@@ -20,6 +20,30 @@ import {visiblePoll} from './visible-poll';
 type State = { phase: string; level: number; session: string; seconds: number; error: string; text: string; muted: boolean; progress: string };
 const labels: Record<string, string> = { idle: 'Listo', recording: 'Grabando', paused: 'En pausa', processing: 'Transcribiendo', ready: 'Audio guardado', done: 'Transcripción lista', error: 'Revisar audio' };
 const RECORDER_SETTINGS_CACHE = 'whispera.recorder.settings.v1';
+
+function recorderRects(expanded: boolean) {
+  const back = expanded && document.querySelector('[data-hit="folder-back"]');
+  const selector = '[data-hit], .glass-control:not([disabled]), .float-actions button, .float-error, .float-cancel';
+  const rects = Array.from(document.querySelectorAll(back ? selector : selector + ', [data-slot="folder-card"]'))
+    .filter(el => !back || el.getAttribute('data-hit') !== 'folder-front')
+    .map(el => el.getBoundingClientRect())
+    .filter(r => r.width > 0 && r.height > 0)
+    .map(({x, y, width, height}) => ({x, y, width, height}));
+  if (back) {
+    // SetWindowRgn clips paint too. Anchor to the stationary 321x270 back so both
+    // CSS scales apply, including when ControlledFolder is the realistic fallback.
+    const {x, y, width} = back.getBoundingClientRect();
+    const unit = width / 321;
+    // Card centers reach (160.5 +/- 70, 135 - 180). Allow 20% spring
+    // overshoot and a rotated 164x214 sheet (half-extents < 120x135).
+    rects.push({x: x - 36*unit, y: y - 220*unit, width: 393*unit, height: 225*unit});
+    // The 241px flap also cycles in processing. Perspective (800px) widens
+    // its top edge as it tilts to 55 degrees, plus spring overshoot.
+    rects.push({x: x - 65*unit, y, width: 451*unit, height: 276*unit});
+  }
+  return rects;
+}
+
 function readCachedSettings(): Settings | undefined {
   try {
     const raw = localStorage.getItem(RECORDER_SETTINGS_CACHE);
@@ -46,6 +70,8 @@ export default function FloatingRecorder() {
     if(!native)return;
     let pending=false; let disposed=false; let previous=''; let dirty=false; let last=0;
     let timer:ReturnType<typeof setTimeout>|undefined;
+    let expanded=false;
+    let release:ReturnType<typeof setTimeout>|undefined;
     // Follow the spring animation of the controls (they slide out of the folder) for a short
     // burst, so the Win32 region never freezes mid-flight and clips a button. Identical shapes
     // are skipped before IPC, and nothing runs once the burst ends.
@@ -60,8 +86,7 @@ export default function FloatingRecorder() {
       if(disposed||document.hidden)return;
       if(pending){dirty=true;return;}
       dirty=false; last=performance.now();
-      const rects=Array.from(document.querySelectorAll('[data-hit], [data-slot="folder-card"], .glass-control:not([disabled]), .float-actions button, .float-error, .float-cancel'))
-        .map(el=>el.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
+      const rects=recorderRects(expanded);
       const signature=JSON.stringify(rects.map(r=>[r.x,r.y,r.width,r.height].map(Math.round)));
       if(signature===previous||!rects.length)return;
       pending=true;
@@ -76,7 +101,18 @@ export default function FloatingRecorder() {
     const trigger=(withSettle=false)=>{
       if(disposed)return;
       if(document.hidden){previous='';clearTimers();return;}
-      schedule();
+      const active=root.matches('[data-phase="recording"], [data-phase="paused"], [data-phase="processing"]');
+      if(active){
+        clearTimeout(release); release=undefined;
+      }else if(expanded && release===undefined){
+        // Keep the envelope while the cards spring back into the folder.
+        release=setTimeout(()=>{release=undefined;expanded=false;schedule();},1200);
+      }
+      if(active && !expanded){
+        expanded=true;
+        clearTimeout(timer);
+        void refresh();
+      }else schedule();
       if(withSettle){
         burstUntil=performance.now()+1200;
         if(burstTimer===undefined)burstTimer=setTimeout(tick,60);
@@ -116,7 +152,7 @@ export default function FloatingRecorder() {
     trigger(true);
     const unlistenShown=listen('recorder-shown',shown).catch(()=>undefined);
     return()=>{
-      disposed=true;syncRegionRef.current=null;clearTimers();
+      disposed=true;syncRegionRef.current=null;clearTimers();clearTimeout(release);
       observer.disconnect();styleObserver.disconnect();resize.disconnect();
       window.removeEventListener('resize',onResize);document.removeEventListener('visibilitychange',onVisibility);
       void unlistenShown.then(off=>off?.());
